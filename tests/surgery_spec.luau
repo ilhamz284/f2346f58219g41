@@ -14,7 +14,14 @@ local inv = {stock = {}}
 function inv:count(id) return self.stock[id] or 0 end
 function inv:remove(id, amount) self.stock[id] = self:count(id) - amount end
 function inv:add(id, amount) self.stock[id] = self:count(id) + amount end
-local nativeOpen = function() end
+local nativeOpen, nativeClose = function() end, function() end
+local body
+local panel = {FindFirstChild = function(_, name) if name == "Body" then return body end end}
+local layer = {Visible = false, FindFirstChild = function(_, name) if name == "Panel" then return panel end end}
+local menu = {FindFirstChild = function(_, name) if name == "Surgery" then return layer end end}
+local gui = {FindFirstChild = function(_, name) if name == "MenuGui" then return menu end end}
+local Players = {LocalPlayer = {FindFirstChild = function(_, name) if name == "PlayerGui" then return gui end end}}
+local function getconnections(signal) return signal end
 local nativeRender = function() rendered += 1 end
 local render
 render = function(value) return (hooks[render] or nativeRender)(value) end
@@ -38,13 +45,14 @@ local function call(remote, action, arg, y)
 	if reply.reject then return false, reply.reject end
 	return reply.payload
 end
-ups[nativeOpen] = {false, call, 4296, render}
+ups[nativeOpen] = {false, call, 4296, render, nativeClose}
 local debug = {}
 function debug.getinfo(fn)
-	if fn == nativeOpen then return {nups = 4} end
-	return {name = fn == call and "call" or (fn == render and "render" or "other")}
+	if fn == nativeOpen then return {nups = 5} end
+	return {name = fn == call and "call" or (fn == render and "render" or (fn == nativeClose and "close" or "other"))}
 end
 function debug.getupvalue(fn, i) return ups[fn][i] end
+function debug.getupvalues(fn) return ups[fn] or {} end
 function debug.setupvalue(fn, i, value) ups[fn][i] = value end
 local function hookfunction(target, replacement)
 	local original = hooks[target] or nativeRender
@@ -67,6 +75,7 @@ local function reset()
 	Surgery.won, Surgery.lost, Surgery.steps = 0, 0, 0
 	Surgery.onStatus = nil
 	calls, queue, rendered = {}, {}, 0
+	layer.Visible, body = false, nil
 	state.active, state.dead, picker = true, false, false
 	W.name, W.fg, W.surgOn = "SURGERY", {}, {}
 	Bind.W, Bind.inv, Bind.name, Bind.context = W, inv, W.name, context
@@ -186,17 +195,30 @@ task.spawn(function()
 		"do not repeat diagnostic tools after their results are already available")
 	print("PASS guide priorities: fever emergency, finish a ready repair, close safely, avoid repeated diagnosis")
 
-	local binding, gen = reset()
-	W.fg[0] = {[1] = 4296, [3] = 8558, [9] = 4296}
-	W.surgOn[1] = true
-	assert(Surgery.nearest(binding).x == 3, "skip occupied and out-of-range robots")
-	W.surgOn[1] = nil
-	assert(Surgery.nearest(binding).x == 1)
-	Surgery.running = false
-	for _, x in ipairs({1,3}) do
+	local function openRobot(x)
+		local reply = call("Surgery", "peek", x, 0)
+		ups[nativeOpen][3] = reply.train and 8558 or 4296
+		local confirm = function()
+			ups[nativeOpen][1] = true
+			task.spawn(function()
+				local payload = call("Surgery", "start", x, 0)
+				ups[nativeOpen][1] = false
+				body = {Parent = panel, GetDescendants = function() return {} end}
+				render(payload.state)
+			end)
+		end
+		local wrapper = function() confirm() end
+		ups[confirm], ups[wrapper] = {call, x, 0, nativeClose, render}, {confirm}
+		local cancel = function() layer.Visible = false end
+		local button = {Visible = true, IsA = function() return true end,
+			Activated = {{Function = cancel}, {Function = wrapper}}}
+		body = {Parent = panel, GetDescendants = function() return {button} end}
+		layer.Visible = true
+	end
+	local function queueRobot(x)
 		local train = x == 3
-		queue[#queue+1] = {action = "peek", payload = {train = train, skill = 1}}
-		queue[#queue+1] = {action = "start", payload = {state = patient({diagnosis = false, usable = {ultrasound = true}})}}
+		queue[#queue+1] = {action = "peek", arg = x, payload = {train = train, skill = 1}}
+		queue[#queue+1] = {action = "start", arg = x, payload = {state = patient({diagnosis = false, usable = {ultrasound = true}})}}
 		queue[#queue+1] = {action = "use", arg = 4316, payload = {removed = not train and 4316 or nil,
 			state = patient({usable = {scalpel = true}})}}
 		queue[#queue+1] = {action = "use", arg = 1260, payload = {removed = not train and 1260 or nil,
@@ -205,15 +227,43 @@ task.spawn(function()
 		queue[#queue+1] = {action = "use", arg = 1270, payload = {removed = not train and 1270 or nil,
 			add = not train and {{99,2}} or nil, state = patient({done = "won"})}, effect = function() W.fg[0][x] = nil end}
 	end
+
+	local binding, gen = reset()
+	W.fg[0] = {[1] = 4296, [3] = 8558}
+	Surgery.running = false
 	assert(Surgery.start())
-	for _=1,250 do if Surgery.won == 2 then break end; task.wait(0.1) end
-	assert(Surgery.won == 2 and Surgery.lost == 0 and #calls == 12 and #queue == 0)
-	assert(inv:count(4316) == 9 and inv:count(1260) == 9 and inv:count(1270) == 9 and inv:count(99) == 2)
-	assert(ups[nativeOpen][3] == 8558, "native dialog follows Train-E icon")
-	assert(calls[2][2] == 1 and calls[8][2] == 3)
-	assert(calls[4].time - calls[3].time >= 0.6, "pace actions")
+	task.wait(1)
+	assert(#calls == 0, "nearby robots alone must not start")
+	queueRobot(3); openRobot(3)
+	for _=1,100 do if Surgery.won == 1 then break end; task.wait(0.1) end
+	task.wait(1.5)
+	assert(Surgery.won == 1 and #calls == 6 and #queue == 0)
+	assert(calls[2][2] == 3 and W.fg[0][1] == 4296, "only use the manually selected robot")
+	assert(inv:count(4316) == 10 and inv:count(1260) == 10 and inv:count(1270) == 10)
 	Surgery.stop()
-	print("PASS two robots through actual worker, native requests, training inventory and rewards")
+	queueRobot(1); openRobot(1)
+	assert(Surgery.start(), "operate when the robot dialog was already open")
+	for _=1,100 do if Surgery.won == 2 then break end; task.wait(0.1) end
+	assert(Surgery.won == 2 and #calls == 12 and #queue == 0)
+	assert(inv:count(4316) == 9 and inv:count(1260) == 9 and inv:count(1270) == 9 and inv:count(99) == 2)
+	assert(calls[8][2] == 1 and calls[4].time - calls[3].time >= 0.6)
+	Surgery.stop()
+	print("PASS only starts the wrench-selected robot, even if its dialog was already open")
+
+	binding, gen = reset()
+	-- A player menu with Perform Surgery is not the native patient dialog.
+	Surgery.step(binding, gen)
+	assert(#calls == 0 and Surgery.state == nil)
+	queue = {
+		{action = "startPlayer", arg = 1234, payload = {state = patient({status = "Heart stopped", usable = {defib = true}})}},
+		{action = "use", arg = 4312, payload = {state = patient({done = "won"})}},
+	}
+	render(call("Surgery", "startPlayer", 1234).state)
+	Surgery.step(binding, gen)
+	Surgery.step(binding, gen)
+	assert(Surgery.won == 1 and #calls == 2 and calls[2][2] == 4312)
+	Surgery.stop()
+	print("PASS player surgery uses tools only after the manual Perform Surgery action")
 
 	binding, gen = reset()
 	Surgery.state = patient({status = "Awake", diagnosis = false, need = false, dirt = 1,

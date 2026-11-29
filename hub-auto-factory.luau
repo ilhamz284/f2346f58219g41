@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.157",
+	version = "0.4.158",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -6368,9 +6368,8 @@ do
 			local read, value = pcall(debug.getupvalue, open, i)
 			if read and type(value) == "function" then
 				local inspected, data = pcall(debug.getinfo, value)
-				if inspected and (data.name == "call" or data.name == "render") then binding[data.name] = value end
-			elseif read and type(value) == "boolean" then binding.busyIndex = i
-			elseif read and (value == 4296 or value == 8558) then binding.kindIndex = i end
+				if inspected and (data.name == "call" or data.name == "render" or data.name == "close") then binding[data.name] = value end
+			elseif read and type(value) == "boolean" then binding.busyIndex = i end
 		end
 		if not binding.call or not binding.render or not binding.busyIndex then return nil, "binding Surgery tidak lengkap" end
 		local original
@@ -6416,9 +6415,6 @@ do
 					if payload.removed then binding.inv:remove(payload.removed, 1) end
 					for _, item in ipairs(payload.add or {}) do binding.inv:add(item[1], item[2]) end
 					if not Hub.dead and Surgery.binding == binding then
-						if action == "peek" and binding.kindIndex then
-							debug.setupvalue(binding.open, binding.kindIndex, payload.train and 8558 or 4296)
-						end
 						if type(payload.state) == "table" then binding.render(payload.state) end
 					end
 				end)
@@ -6435,28 +6431,70 @@ do
 		local result = pending.result
 		if not result[1] then return nil, "koneksi Surgery gagal: " .. tostring(result[2]) end
 		if type(result[2]) ~= "table" then return nil, tostring(result[3] or "server menolak langkah Surgery") end
-		if action ~= "peek" and type(result[2].state) ~= "table" then return nil, "server tidak mengirim kondisi pasien" end
+		if type(result[2].state) ~= "table" then return nil, "server tidak mengirim kondisi pasien" end
 		return result[2]
 	end
-	function Surgery.nearest(binding)
-		local c, W = binding.context, binding.W
-		if not c or type(c.inReach) ~= "function" then return nil end
-		local s = Bind.state()
-		if not s then return nil end
-		local nearest, distance
-		for y, row in pairs(W.fg or {}) do
-			for x, id in pairs(row) do
-				local def = c.Items and c.Items[id]
-				if def and def.surgE and not (W.surgOn and W.surgOn[y * W.w + x]) then
-					local ok, reachable = pcall(c.inReach, x, y)
-					local d = (x + 0.5 - s.x)^2 + (y + 0.5 - s.y)^2
-					if ok and reachable and (not distance or d < distance) then
-						nearest, distance = { x = x, y = y }, d
+	-- The native confirmation closes over the selected robot coordinates. Match
+	-- that handler inside the visible Surgery dialog, including one opened before the toggle.
+	local function robotConfirmation(binding, body)
+		if type(getconnections) ~= "function" or type(debug.getupvalues) ~= "function" or not binding.close then return nil end
+		for _, button in ipairs(body:GetDescendants()) do
+			if not button:IsA("GuiButton") or not button.Visible then continue end
+			for _, connection in ipairs(getconnections(button.Activated)) do
+				if type(connection.Function) ~= "function" then continue end
+				for _, callback in pairs(debug.getupvalues(connection.Function)) do
+					if type(callback) ~= "function" then continue end
+					local hasCall, hasRender, hasClose, first, second
+					for _, value in ipairs(debug.getupvalues(callback)) do
+						if value == binding.call then hasCall = true
+						elseif value == binding.render then hasRender = true
+						elseif value == binding.close then hasClose = true
+						elseif type(value) == "number" and value >= 0 and value % 1 == 0 then
+							if first == nil then first = value elseif second == nil then second = value end
+						end
 					end
+					local row = second and binding.grid[second]
+					local tile = row and row[first]
+					if hasCall and hasRender and hasClose and (tile == 4296 or tile == 8558) then return callback end
 				end
 			end
 		end
-		return nearest
+		return nil
+	end
+	function Surgery.waitForPatient(binding, gen)
+		local player = Players.LocalPlayer
+		local gui = player and player:FindFirstChild("PlayerGui")
+		local menu = gui and gui:FindFirstChild("MenuGui")
+		local layer = menu and menu:FindFirstChild("Surgery")
+		local panel = layer and layer.Visible and layer:FindFirstChild("Panel", true)
+		local body = panel and panel:FindFirstChild("Body")
+		if not body then
+			binding.checkedBody = nil
+			if Surgery.status ~= "Buka dialog Train-E / Surg-E atau tekan Perform Surgery pada pemain" then
+				Surgery.say("Buka dialog Train-E / Surg-E atau tekan Perform Surgery pada pemain")
+			end
+			return 0.25
+		end
+		if binding.checkedBody == body then return 0.25 end
+		binding.checkedBody = body
+		local ok, confirm = pcall(robotConfirmation, binding, body)
+		if not ok or not confirm then
+			Surgery.say("Menunggu kondisi pasien. Tekan Okay! jika dialog robot belum mulai.")
+			return 0.25
+		end
+		for _, tool in ipairs(tools) do
+			if binding.inv:count(tool[2]) <= 0 then
+				binding.checkedBody = nil
+				Surgery.say("Siapkan alat sebelum mulai: " .. tool[3])
+				return 2
+			end
+		end
+		if not Surgery.alive(gen, binding) or Surgery.state or not layer.Visible
+			or body.Parent ~= panel or debug.getupvalue(binding.open, binding.busyIndex) then return 0.25 end
+		Surgery.steps, Surgery.lastAttempt = 0, nil
+		Surgery.say("Memulai operasi pada robot yang kamu buka")
+		confirm()
+		return 0.25
 	end
 	function Surgery.step(binding, gen)
 		if not Surgery.alive(gen, binding) then return 0.2 end
@@ -6471,31 +6509,10 @@ do
 				return 1
 			end
 			Surgery.won += 1
-			Surgery.say(string.format("operasi selesai | berhasil %d | gagal %d; mencari robot berikutnya", Surgery.won, Surgery.lost))
+			Surgery.say(string.format("operasi selesai | berhasil %d | gagal %d | buka pasien berikutnya", Surgery.won, Surgery.lost))
 			return 1
 		end
-		if not state then
-			local target = Surgery.nearest(binding)
-			if not target then
-				Surgery.say("menunggu Surg-E / Train-E dalam jangkauan; operasi manual terbaca setelah langkah berikutnya")
-				return 1
-			end
-			for _, tool in ipairs(tools) do
-				if binding.inv:count(tool[2]) <= 0 then
-					Surgery.say("siapkan alat sebelum mulai: " .. tool[3])
-					return 2
-				end
-			end
-			local peek, reason = Surgery.request(binding, gen, "peek", target.x, target.y)
-			if not Surgery.alive(gen, binding) then return 1 end
-			if not peek then Surgery.stop(reason); return 1 end
-			Surgery.say(string.format("memulai %s (%d,%d)", peek.train and "Train-E" or "Surg-E", target.x, target.y))
-			local started, err = Surgery.request(binding, gen, "start", target.x, target.y)
-			if not Surgery.alive(gen, binding) then return 1 end
-			if not started then Surgery.stop(err) end
-			Surgery.steps, Surgery.lastAttempt = 0, nil
-			return 0.7
-		end
+		if not state then return Surgery.waitForPatient(binding, gen) end
 		local last = Surgery.lastAttempt
 		if last and last.state ~= state then last = nil end
 		local action, id, detail = Surgery.choose(state, binding.inv, last)
@@ -6542,7 +6559,7 @@ do
 		Surgery.gen += 1
 		local gen = Surgery.gen
 		Move.release()
-		Surgery.say("Auto Surgery aktif; mencari robot dalam jangkauan")
+		Surgery.say("Auto Surgery aktif; menunggu kamu membuka pasien")
 		task.spawn(function()
 			local ok, err = pcall(function()
 				while Surgery.alive(gen, binding) do
@@ -8247,7 +8264,7 @@ do
 	local section = surgeryTab:Section({ Title = "Auto Surgery", Opened = true })
 	section:Paragraph({
 		Title = "Cara pakai",
-		Desc = "Siapkan seluruh alat surgery, berdiri dekat Surg-E atau Train-E, lalu nyalakan Auto Surgery. Robot terdekat diproses otomatis. Jika ingin memulai manual, nyalakan fitur sebelum memulai operasi agar kondisi pasien terbaca.",
+		Desc = "Nyalakan Auto Surgery dan siapkan alat. Buka dialog Train-E atau Surg-E dengan wrench. Untuk pemain lain, tekan Perform Surgery sendiri. Auto Surgery kemudian menangani pasien yang kamu pilih.",
 	})
 	local toggle
 	local status = section:Paragraph({ Title = "Status Surgery", Desc = Surgery.status })
