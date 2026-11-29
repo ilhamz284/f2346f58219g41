@@ -248,9 +248,26 @@ task.spawn(function()
 	for _=1,100 do if Surgery.won == 2 then break end; task.wait(0.1) end
 	assert(Surgery.won == 2 and #calls == 12 and #queue == 0)
 	assert(inv:count(4316) == 9 and inv:count(1260) == 9 and inv:count(1270) == 9 and inv:count(99) == 2)
-	assert(calls[8][2] == 1 and calls[4].time - calls[3].time >= 0.6)
+	assert(calls[8][2] == 1)
+	local interval = calls[4].time - calls[3].time
+	assert(interval >= 0.399 and interval <= 0.401, "fast replies keep the 0.4-second action interval")
 	Surgery.stop()
 	print("PASS only starts the wrench-selected robot, even if its dialog was already open")
+
+	binding, gen = reset()
+	Surgery.running = false
+	Surgery.state = patient({diagnosis = "Nose Job", status = "Awake", usable = {anesthetic = true}})
+	queue = {
+		{action = "use", arg = 1262, delay = 0.6, payload = {state = patient({usable = {scalpel = true}})}},
+		{action = "use", arg = 1260, payload = {state = patient({done = "won"})}},
+	}
+	assert(Surgery.start())
+	for _ = 1, 30 do if Surgery.won == 1 then break end; task.wait(0.1) end
+	assert(Surgery.won == 1 and #calls == 2 and #queue == 0)
+	interval = calls[2].time - calls[1].time
+	assert(interval >= 0.6 and interval < 0.72, "the next tool waits for the server without adding another full interval")
+	Surgery.stop()
+	print("PASS waits for a slow result and immediately uses the updated state without another full delay")
 
 	binding, gen = reset()
 	-- A player menu with Perform Surgery is not the native patient dialog.

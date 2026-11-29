@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.166",
+	version = "0.4.167",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -6286,6 +6286,8 @@ local Surgery = {
 }
 Hub.surgery = Surgery
 do
+	local actionInterval = 0.4
+	local responsePoll = 0.05
 	-- Nama aksi dan ID mengikuti SurgeryUI game; hanya gunakan opsi dari server.
 	local tools = {
 		{ "sponge", 1258, "Sponge" }, { "anesthetic", 1262, "Anesthetic" },
@@ -6530,7 +6532,7 @@ do
 			if Surgery.pending == pending then Surgery.pending = nil end
 		end)
 		local deadline = os.clock() + 12
-		while not pending.done and Surgery.alive(gen, binding) and os.clock() < deadline do task.wait(0.1) end
+		while not pending.done and Surgery.alive(gen, binding) and os.clock() < deadline do task.wait(responsePoll) end
 		if not pending.done then return nil, "jawaban Surgery belum diterima; tunggu sebelum mencoba lagi" end
 		if pending.error then return nil, pending.error end
 		local result = pending.result
@@ -6630,6 +6632,7 @@ do
 		end
 		Surgery.say(string.format("%s | %s | suhu %.1f | langkah %d | berhasil %d", detail,
 			tostring(state.diagnosis or "diagnosis belum diketahui"), tonumber(state.temp) or 0, Surgery.steps + 1, Surgery.won))
+		local sentAt = os.clock()
 		local result, reason = Surgery.request(binding, gen, action, id)
 		if not Surgery.alive(gen, binding) then return 1 end
 		if not result then Surgery.stop(reason); return 1 end
@@ -6641,7 +6644,8 @@ do
 			transfusedDuringArrest = state.status == "Heart stopped" and nextState.status == "Heart stopped"
 				and (id == byKey.transfusion[2] or (last and last.transfusedDuringArrest)),
 		}
-		return 0.7
+		-- Hitung waktu balasan sebagai bagian dari jeda antaraksi.
+		return math.max(responsePoll, actionInterval - (os.clock() - sentAt))
 	end
 	function Surgery.start()
 		if Hub.ssp and Hub.ssp.running then Surgery.say("matikan Auto Open SSP terlebih dahulu"); return false end
