@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.165",
+	version = "0.4.166",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -6297,6 +6297,17 @@ do
 	}
 	local byKey = {}
 	for _, tool in ipairs(tools) do byKey[tool[1]] = tool end
+	-- Kasus malady Growblox memakai jumlah sayatan dan cedera tulang ini.
+	-- Angka need dari pasien tetap dipakai jika tersedia.
+	local tornMuscle = { cuts = 1, cleanBeforeCut = true }
+	local maladyCases = {
+		["torn punching muscle"] = tornMuscle,
+		["torn muscle"] = tornMuscle,
+		["gem cuts"] = { cuts = 2 },
+		["broken heart"] = { cuts = 2, fractures = true },
+		["grumbleteeth"] = { cuts = 1, fractures = true },
+		["chicken feet"] = { cuts = 2, fractures = true },
+	}
 	function Surgery.say(message)
 		Surgery.status = message
 		if Surgery.onStatus then pcall(Surgery.onStatus, message) end
@@ -6325,12 +6336,16 @@ do
 		local incisions, bleed, temp = number("incisions"), number("bleed"), number("temp")
 		local feverTrend = number("fever")
 		local fever = feverTrend > 0 or temp > 100
-		local diagnosed = type(state.diagnosis) == "string" and state.diagnosis ~= ""
-		local brokenHeart = diagnosed and state.diagnosis:lower():find("broken heart", 1, true) ~= nil
-		local canFix = state.canFix and not (usable.sponge and not usable.anesthetic)
-		local needsIncision = not state.fixed and incisions < number("need")
-		local canClose = usable.stitches and not shattered and (incisions > 0 or bleed > 0)
-			and (state.fixed or (diagnosed and number("need") == 0 and not state.canFix))
+		local diagnosis = type(state.diagnosis) == "string" and state.diagnosis:lower():match("^%s*(.-)%s*$") or ""
+		local diagnosed = diagnosis ~= ""
+		local malady = maladyCases[diagnosis]
+		local brokenHeart = diagnosed and diagnosis:find("broken heart", 1, true) ~= nil
+		local boneScan = malady and malady.fractures and not bones and usable.ultrasound
+		local canFix = state.canFix and not boneScan and not (usable.sponge and not usable.anesthetic)
+		local cuts = tonumber(state.need) or (malady and malady.cuts) or 0
+		local needsIncision = not state.fixed and incisions < cuts
+		local canClose = usable.stitches and not shattered and not boneScan and (incisions > 0 or bleed > 0)
+			and (state.fixed or (diagnosed and cuts == 0 and not state.canFix))
 		local function treatFever()
 			if usable.antibiotics then return use("antibiotics") end
 			if usable.labkit then return use("labkit") end
@@ -6388,10 +6403,13 @@ do
 		-- Jika perbaikan sudah bisa dilakukan, hindari menunda hanya untuk membersihkan.
 		if canFix and not shattered and temp <= 102 and feverTrend <= 1 then return "fix", nil, "Fix It!" end
 		local dirt = number("dirt")
+		if malady and malady.cleanBeforeCut and not state.canFix and incisions == 0
+			and needsIncision and dirt > 0 and usable.antiseptic then return use("antiseptic") end
 		local preparingIncision = not canFix and (needsIncision or (shattered and not usable.pins))
 		if usable.antiseptic and ((dirt >= 2 and fever)
 			or (preparingIncision and dirt >= (incisions == 0 and 2 or 3))) then return use("antiseptic") end
 		if fever and (usable.antibiotics or usable.labkit) then return treatFever() end
+		if boneScan then return use("ultrasound") end
 		if canFix and (not shattered or not usable.pins) then return "fix", nil, "Fix It!" end
 		if (needsIncision or shattered) and usable.anesthetic and needsAnesthetic then return use("anesthetic") end
 		if broken > 0 and usable.splint then return use("splint") end
@@ -6405,7 +6423,7 @@ do
 		if needsIncision and usable.scalpel and not needsAnesthetic then return use("scalpel") end
 		-- Nama diagnosis dan hasil pemeriksaan tulang dikirim terpisah.
 		-- Cari hasil tulang hanya jika belum ada tindakan yang dapat diteruskan.
-		if diagnosed and not bones and usable.ultrasound then return use("ultrasound") end
+		if diagnosed and not malady and not bones and usable.ultrasound then return use("ultrasound") end
 		return nil, nil, "tidak ada langkah surgery yang sesuai; lanjutkan manual"
 	end
 	-- Ukur efek yang memang diharapkan dari alat, bukan perubahan log atau efek samping.

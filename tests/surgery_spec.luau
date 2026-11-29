@@ -303,6 +303,52 @@ task.spawn(function()
 	Surgery.stop()
 	print("PASS diagnosed surgery finishes without an Ultrasound when treatment can proceed")
 
+	for _, case in ipairs({
+		{name = "Torn Punching Muscle", cuts = 1, dirt = 2, bleed = 0},
+		{name = "Gem Cuts", cuts = 2, dirt = 0, bleed = 1},
+	}) do
+		binding, gen = reset()
+		inv.stock[4316] = 0
+		local function maladyState(status, dirt, cuts, bleed, fixed, canFix)
+			return patient({diagnosis = case.name, status = status, dirt = dirt, bones = false,
+				need = false, incisions = cuts, bleed = bleed, fixed = fixed, canFix = canFix,
+				usable = {ultrasound = true, antiseptic = true, anesthetic = true, scalpel = true, stitches = true}})
+		end
+		Surgery.state = maladyState("Awake", case.dirt, 0, case.bleed)
+		queue = {}
+		local function send(action, arg, state)
+			table.insert(queue, {action = action, arg = arg, payload = {state = state}})
+		end
+		if case.bleed > 0 then send("use", 1270, maladyState("Awake", case.dirt, 0, 0)) end
+		for dirt = case.dirt - 1, 0, -1 do send("use", 1264, maladyState("Awake", dirt, 0, 0)) end
+		send("use", 1262, maladyState("Unconscious", 0, 0, 0))
+		for cut = 1, case.cuts do
+			send("use", 1260, maladyState("Unconscious", 0, cut, 0.5, false, cut == case.cuts))
+		end
+		send("fix", nil, maladyState("Unconscious", 0, case.cuts, 0.5, true))
+		for cut = case.cuts - 1, 1, -1 do send("use", 1270, maladyState("Unconscious", 0, cut, 0.5, true)) end
+		send("use", 1270, patient({done = "won"}))
+		local expected = #queue
+		for _ = 1, expected + 1 do Surgery.step(binding, gen) end
+		assert(Surgery.won == 1 and #calls == expected and #queue == 0, case.name)
+		Surgery.stop()
+	end
+	print("PASS Torn Muscle cleans through dirt 1; Torn Muscle and Gem Cuts finish without Ultrasound")
+
+	binding, gen = reset()
+	for _, name in ipairs({"Broken Heart", "Grumbleteeth", "Chicken Feet"}) do
+		chosen({diagnosis = name, bones = false, usable = {ultrasound = true, scalpel = true}}, 4316)
+		chosen({diagnosis = name, bones = {0,1}, incisions = 1, need = 2,
+			usable = {ultrasound = true, pins = true, scalpel = true}}, 4308)
+		local fix = Surgery.choose(patient({diagnosis = name, bones = false, incisions = 1, canFix = true,
+			usable = {ultrasound = true, scalpel = true}}), inv)
+		assert(fix == "use", "known fractures require the bone check before Fix It")
+	end
+	assert(not Surgery.choose(patient({diagnosis = "Torn Muscle", bones = false, usable = {ultrasound = true}}), inv),
+		"a known non-fracture case never falls back to Ultrasound")
+	Surgery.stop()
+	print("PASS fracture maladies scan once and then use the reported bone treatment")
+
 	-- Kondisi dari pengujian Train-E nyata: perdarahan 0.5 tetap ada setelah
 	-- sayatan, dan Fix It dapat gagal karena Surgeon Skill. Jangan loop Clamp.
 	binding, gen = reset()
