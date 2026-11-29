@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.164",
+	version = "0.4.165",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -6378,9 +6378,8 @@ do
 		if brokenHeart and pool >= 2 and usable.sponge and (usable.pins or canFix) then
 			return use("sponge")
 		end
-		-- Diagnosis resmi membuka jumlah tulang. Sebutan penyakit saja bisa berupa petunjuk.
-		if not canFix and (not diagnosed or not bones) and usable.ultrasound then return use("ultrasound") end
 		if not diagnosed and not canFix then
+			if not bones and usable.ultrasound then return use("ultrasound") end
 			if fever and usable.antibiotics then return use("antibiotics") end
 			if usable.labkit then return use("labkit") end
 			return nil, nil, "diagnosis belum tersedia; periksa pasien secara manual"
@@ -6404,6 +6403,9 @@ do
 			return nil, nil, "Pins belum tersedia; periksa akses ke tulang hancur"
 		end
 		if needsIncision and usable.scalpel and not needsAnesthetic then return use("scalpel") end
+		-- Nama diagnosis dan hasil pemeriksaan tulang dikirim terpisah.
+		-- Cari hasil tulang hanya jika belum ada tindakan yang dapat diteruskan.
+		if diagnosed and not bones and usable.ultrasound then return use("ultrasound") end
 		return nil, nil, "tidak ada langkah surgery yang sesuai; lanjutkan manual"
 	end
 	-- Ukur efek yang memang diharapkan dari alat, bukan perubahan log atau efek samping.
@@ -6414,7 +6416,9 @@ do
 		local function boneCount(s, i) return type(s.bones) == "table" and (tonumber(s.bones[i]) or 0) or 0 end
 		local newDiagnosis = after.diagnosis and after.diagnosis ~= before.diagnosis
 		if action == "fix" then return (after.fixed and not before.fixed) or not after.canFix or newDiagnosis end
-		if id == byKey.ultrasound[2] then return newDiagnosis or (not before.bones and after.bones) end
+		if id == byKey.ultrasound[2] then
+			return newDiagnosis or (type(before.bones) ~= "table" and type(after.bones) == "table")
+		end
 		if id == byKey.labkit[2] then return newDiagnosis or ((after.usable or {}).antibiotics and not before.usable.antibiotics) end
 		if id == byKey.antiseptic[2] then return less("dirt") end
 		if id == byKey.antibiotics[2] then return less("temp") or less("fever") end

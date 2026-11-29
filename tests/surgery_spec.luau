@@ -123,11 +123,13 @@ task.spawn(function()
 	chosen({diagnosis = false, status = "Awake", dirt = 1,
 		usable = {ultrasound = true, labkit = true, anesthetic = true, antiseptic = true}}, 4316)
 	chosen({diagnosis = "Nose Job", status = "Awake", dirt = 1,
-		usable = {ultrasound = true, anesthetic = true, antiseptic = true}}, 4316)
+		usable = {ultrasound = true, anesthetic = true, antiseptic = true}}, 1262)
 	chosen({diagnosis = false, status = "Awake", dirt = 1, bones = {0,0},
-		usable = {labkit = true, anesthetic = true, antiseptic = true}}, 4318)
+		usable = {ultrasound = true, labkit = true, anesthetic = true, antiseptic = true}}, 4318)
 	chosen({diagnosis = "Bird Flu", need = false, status = "Awake", dirt = 1, fever = 1,
-		usable = {antibiotics = true, anesthetic = true, antiseptic = true}}, 1266)
+		usable = {ultrasound = true, antibiotics = true, anesthetic = true, antiseptic = true}}, 1266)
+	chosen({diagnosis = "Broken Leg", need = false, fixed = true, bones = false,
+		usable = {ultrasound = true}}, 4316)
 	chosen({incisions = 1, need = 2, bleed = 0.5,
 		usable = {anesthetic = true, scalpel = true, clamp = true}}, 1260)
 	chosen({diagnosis = "Lung Tumor", fever = 1, usable = {labkit = true, scalpel = true}}, 4318)
@@ -280,6 +282,26 @@ task.spawn(function()
 	assert(Surgery.won == 1 and #calls == 3 and #queue == 0)
 	Surgery.stop()
 	print("PASS realistic awake patient: Ultrasound then Lab Kit then treatment, no unnecessary Antiseptic or Anesthetic")
+
+	binding, gen = reset()
+	inv.stock[4316] = 0
+	local knownDiagnosis = {diagnosis = "Nose Job", status = "Awake", bones = false,
+		usable = {ultrasound = true, anesthetic = true, scalpel = true}}
+	Surgery.state = patient(knownDiagnosis)
+	local anesthetized = table.clone(knownDiagnosis)
+	anesthetized.status = "Unconscious"
+	queue = {
+		{action = "use", arg = 1262, payload = {state = patient(anesthetized)}},
+		{action = "use", arg = 1260, payload = {state = patient({diagnosis = "Nose Job", bones = false,
+			incisions = 1, canFix = true, usable = {ultrasound = true, anesthetic = true}})}},
+		{action = "fix", payload = {state = patient({diagnosis = "Nose Job", bones = false, fixed = true,
+			incisions = 1, usable = {ultrasound = true, stitches = true}})}},
+		{action = "use", arg = 1270, payload = {state = patient({done = "won"})}},
+	}
+	for _=1,5 do Surgery.step(binding, gen) end
+	assert(Surgery.won == 1 and #calls == 4 and #queue == 0)
+	Surgery.stop()
+	print("PASS diagnosed surgery finishes without an Ultrasound when treatment can proceed")
 
 	-- Kondisi dari pengujian Train-E nyata: perdarahan 0.5 tetap ada setelah
 	-- sayatan, dan Fix It dapat gagal karena Surgeon Skill. Jangan loop Clamp.
