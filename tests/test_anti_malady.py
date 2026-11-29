@@ -10,10 +10,10 @@ module = source.split("--// ===== 8a. MALADY AMAN =====", 1)[1].split("--// ====
 ui = source.split("-- ---- Tab Anti Malady ----", 1)[1].split("-- ---- Tab Surgery ----", 1)[0]
 suite = r'''
 local function setup()
-    local env = {clock=100, attrs={}, queue={}, sends=0, status="Success", cancelled=0, picker=false}
+    local env = {clock=100, attrs={}, queue={}, sends=0, status="Success", cancelled=0, picker=false, receivers={}}
     env.Hub={dead=false,unload={}}
     function env.Hub.onUnload(fn) table.insert(env.Hub.unload,fn) end
-    env.Players={LocalPlayer={GetAttribute=function(_,key) return env.attrs[key] end}}
+    env.Players={LocalPlayer={UserId=12,GetAttribute=function(_,key) return env.attrs[key] end}}
     env.Farm={running=false}; env.PNB={running=false}; env.Factory={running=false}; env.Surgery={running=false}
     env.Hub.ssp={running=false}
     env.os={clock=function() return env.clock end, time=function() return 1000+math.floor(env.clock) end}
@@ -21,22 +21,37 @@ local function setup()
     env.state={active=true,dead=false}
     env.Bind={W=env.world,state=function() return env.state end,resolve=function() end}
     env.worldPickerVisible=function() return env.picker end
-    env.Enum={TextChatMessageStatus={Success="Success",Floodchecked="Floodchecked"}}
+    env.Enum={TextChatMessageStatus={Success="Success",Floodchecked="Floodchecked",Sending="Sending"}}
     env.task={spawn=function(fn)
         local thread=coroutine.create(fn); table.insert(env.queue,thread); return thread
     end,wait=function() coroutine.yield() end,cancel=function(thread)
         env.cancelled+=1; coroutine.close(thread)
     end}
     env.channel={IsA=function(_,kind) return kind=="TextChannel" end}
-    function env.channel:SendAsync(text)
+    function env.receive(status,overrides)
+        local message={Status=status,Metadata=env.lastMetadata,MessageId=tostring(env.sends),
+            TextChannel=env.channel,TextSource={UserId=12}}
+        for key,value in pairs(overrides or {}) do message[key]=value end
+        for _,callback in pairs(table.clone(env.receivers)) do callback(message) end
+    end
+    function env.channel:SendAsync(text,metadata)
         env.sends+=1; env.lastText=text
+        env.lastMetadata=metadata
         if env.hang then coroutine.yield() end
         if env.error then error(env.error) end
         if env.nilResult then return nil end
-        return {Status=env.status}
+        if env.early then env.receive(env.early) end
+        env.result={Status=env.status,MessageId=tostring(env.sends)}
+        return env.result
     end
     env.channels={FindFirstChild=function(_,name) return name=="TEST" and not env.noChannel and env.channel or nil end}
-    local service={FindFirstChild=function(_,name) assert(name=="WorldChannels");return env.channels end}
+    local signal={Connect=function(_,callback)
+        local connection={}
+        env.receivers[connection]=callback
+        function connection:Disconnect() env.receivers[self]=nil end
+        return connection
+    end}
+    local service={MessageReceived=signal,FindFirstChild=function(_,name) assert(name=="WorldChannels");return env.channels end}
     env.game={GetService=function(_,name) assert(name=="TextChatService");return service end}
     local anti=make(env)
     env.anti=anti
@@ -82,7 +97,54 @@ check("successful messages are serialized and respect the interval",function()
     e.flush();e.step();assert(e.sends==1 and e.anti.sent==1 and not e.anti.pending)
     e.clock+=5;e.step();assert(#e.queue==0)
     e.clock+=1;e.step();e.flush();e.step();assert(e.sends==2 and e.anti.sent==2)
-    assert(e.lastText=="Menyiapkan farming 2")
+    assert(not e.lastText:find("Menyiapkan",1,true) and not e.lastText:find("%d"))
+end)
+check("Sending waits for final confirmation without switching off or resending",function()
+    local e=setup();e.status="Sending";assert(e.start());e.step();e.flush();e.step()
+    assert(e.anti.running and e.anti.sent==0 and e.anti.pending)
+    e.clock+=8;e.step();assert(e.sends==1 and #e.queue==0)
+    e.receive("Success");e.step()
+    assert(e.anti.running and e.anti.sent==1 and not e.anti.pending and next(e.receivers)==nil)
+    e.clock+=6;e.step();e.flush();assert(e.sends==2 and e.anti.running)
+end)
+check("returned message updates and early final events both resolve Sending",function()
+    local e=setup();e.status="Sending";assert(e.start());e.step();e.flush()
+    e.result.Status="Success";e.step();assert(e.anti.sent==1 and e.anti.running)
+    e=setup();e.status="Sending";e.early="Success";assert(e.start());e.step();e.flush();e.step()
+    assert(e.anti.sent==1 and not e.anti.pending and e.anti.running)
+end)
+check("confirmation must match the pending message, player and channel",function()
+    local e=setup();e.status="Sending";assert(e.start());e.step();e.flush()
+    e.receive("Success",{Metadata="other",MessageId="other"})
+    e.receive("Success",{TextSource={UserId=99}})
+    e.receive("Success",{TextChannel={}})
+    e.receive("Sending")
+    e.step();assert(e.anti.sent==0 and e.anti.pending and e.anti.running)
+    e.receive("Success",{Metadata=""});e.step();assert(e.anti.sent==1)
+end)
+check("late flood and privacy responses use the final event status",function()
+    for _,status in ipairs({"Floodchecked","InvalidPrivacySettings"}) do
+        local e=setup();e.status="Sending";assert(e.start());e.step();e.flush();e.step()
+        e.receive(status);e.step();assert(e.anti.sent==0 and not e.anti.pending and next(e.receivers)==nil)
+        if status=="Floodchecked" then assert(e.anti.running and e.anti.nextSend==130)
+        else assert(not e.anti.running) end
+    end
+end)
+check("missing final confirmation times out without sending a duplicate",function()
+    local e=setup();e.status="Sending";assert(e.start());e.step();e.flush();e.step()
+    e.clock=116;e.step()
+    assert(not e.anti.running and e.sends==1 and not e.anti.pending and next(e.receivers)==nil)
+end)
+check("random text contains four to seven distinct words without a numbered suffix",function()
+    local e=setup();local last
+    for i=1,200 do
+        local text=e.anti.randomMessage();local count,words=0,{}
+        for word in text:gmatch("%S+") do
+            assert(word:match("^[a-z]+$") and not words[word]);words[word]=true;count+=1
+        end
+        assert(count>=4 and count<=7 and text~=last and not text:find("farming",1,true))
+        last=text
+    end
 end)
 check("malady received while a send is queued cancels that send",function()
     local e=setup();assert(e.start());e.step()
@@ -125,7 +187,7 @@ check("manual stop and unload cancel pending work",function()
     for _,unload in ipairs({false,true}) do
         local e=setup();assert(e.start());e.step()
         if unload then e.Hub.dead=true;e.Hub.unload[1]() else e.anti.stop("manual") end
-        assert(not e.anti.running and not e.anti.pending and e.cancelled==1 and e.sends==0)
+        assert(not e.anti.running and not e.anti.pending and e.cancelled==1 and e.sends==0 and next(e.receivers)==nil)
         e.anti.stop();assert(e.cancelled==1)
     end
 end)
@@ -167,6 +229,7 @@ end)
 print(string.format("PASS %d safe-malady scenarios",passed))
 '''
 program = '''local function make(env)
+local HUB_TOKEN="test"
 local Hub,Players,Farm,PNB,Factory,Surgery,Bind,task,os,game,Enum,worldPickerVisible =
     env.Hub,env.Players,env.Farm,env.PNB,env.Factory,env.Surgery,env.Bind,env.task,env.os,env.game,env.Enum,env.worldPickerVisible
 local function questDuration(seconds) return tostring(seconds).." detik" end

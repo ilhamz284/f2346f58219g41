@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.160",
+	version = "0.4.161",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -8270,11 +8270,33 @@ end
 -- Grumbleteeth mengubah chat; Broken Heart memengaruhi surgery. Keduanya
 -- dapat dipertahankan selama farming tanpa mengurangi gem atau daya pukul.
 do
-	local Anti = { running = false, gen = 0, sent = 0, interval = 6, nextSend = 0,
-		message = "Menyiapkan farming", status = "nonaktif", pending = nil, onStatus = nil }
+	local Anti = { running = false, gen = 0, sent = 0, sequence = 0, interval = 6, nextSend = 0,
+		lastMessage = nil, status = "nonaktif", pending = nil, onStatus = nil }
 	Hub.malady = Anti
 	local names = { chat = "Grumbleteeth", surgery = "Broken Heart", punch = "Torn Punching Muscle",
 		gem = "Gem Cuts", jump = "Chicken Feet" }
+	local wordBank = { "awan", "bambu", "bantal", "bintang", "bola", "buku", "daun", "gelas",
+		"hujan", "ikan", "jalan", "jendela", "kapal", "kertas", "kopi", "kursi", "langit", "lampu",
+		"laut", "meja", "mobil", "pagi", "pohon", "pintu", "roda", "rumput", "sepatu", "senja",
+		"sungai", "tas", "teh", "tikar", "topi", "kaca", "pasir", "payung", "roti", "kunci" }
+
+	function Anti.randomMessage()
+		local pool = table.clone(wordBank)
+		local words = {}
+		local count = math.random(4, 7)
+		for i = 1, count do
+			local pick = math.random(i, #pool)
+			pool[i], pool[pick] = pool[pick], pool[i]
+			words[i] = pool[i]
+		end
+		local text = table.concat(words, " ")
+		if text == Anti.lastMessage then
+			words[count] = pool[count + 1]
+			text = table.concat(words, " ")
+		end
+		Anti.lastMessage = text
+		return text
+	end
 
 	function Anti.current()
 		local player = Players.LocalPlayer
@@ -8296,12 +8318,16 @@ do
 		return Farm.running or PNB.running or Factory.running or Surgery.running
 			or (Hub.ssp and Hub.ssp.running) == true
 	end
+	function Anti.clearPending()
+		local pending = Anti.pending
+		Anti.pending = nil
+		if pending and pending.connection then pending.connection:Disconnect() end
+		if pending and pending.thread and not pending.done then pcall(task.cancel, pending.thread) end
+	end
 	function Anti.stop(reason)
 		Anti.running = false
 		Anti.gen += 1
-		local pending = Anti.pending
-		Anti.pending = nil
-		if pending and pending.thread and not pending.done then pcall(task.cancel, pending.thread) end
+		Anti.clearPending()
 		Anti.say(reason or "pencarian dihentikan")
 		if Anti.onStatus then pcall(Anti.onStatus, Anti.status) end
 	end
@@ -8347,11 +8373,24 @@ do
 		end
 		local pending = Anti.pending
 		if pending then
+			-- SendAsync dapat mengembalikan pesan lokal berstatus Sending.
+			-- Hasil akhir datang melalui MessageReceived atau perubahan Status.
+			if pending.done and pending.ok and pending.result and not pending.received then
+				pending.status = pending.result.Status
+			end
 			if not pending.done then
 				if os.clock() - pending.at > 15 then Anti.stop("pencarian dihentikan: chat tidak membalas") end
 				return
 			end
-			Anti.pending = nil
+			if pending.ok and pending.status == Enum.TextChatMessageStatus.Sending then
+				if os.clock() - pending.at > 15 then
+					Anti.stop("pencarian dihentikan: konfirmasi chat belum diterima")
+				else
+					Anti.say("menunggu konfirmasi chat dari game")
+				end
+				return
+			end
+			Anti.clearPending()
 			if not pending.ok then
 				Anti.stop("chat gagal: " .. tostring(pending.error))
 				return
@@ -8378,17 +8417,34 @@ do
 		end
 		-- Pakai TextChannel world yang sama dengan ChatUI.send bawaan game.
 		-- Satu kiriman menunggu hasil sebelum ada kiriman berikutnya.
-		pending = { at = os.clock(), done = false }
+		Anti.sequence += 1
+		pending = { at = os.clock(), done = false, text = Anti.randomMessage(),
+			tag = "HumanHubMalady_" .. HUB_TOKEN .. "_" .. tostring(Anti.gen) .. "_" .. tostring(Anti.sequence) }
 		Anti.pending = pending
+		pending.connection = game:GetService("TextChatService").MessageReceived:Connect(function(message)
+			if Anti.pending ~= pending or not Anti.valid(gen) then return end
+			if message.TextSource and message.TextSource.UserId ~= player.UserId then return end
+			if message.TextChannel and message.TextChannel ~= channel then return end
+			local matches = message.Metadata == pending.tag
+				or (pending.id ~= nil and pending.id ~= "" and message.MessageId == pending.id)
+			if not matches or message.Status == Enum.TextChatMessageStatus.Sending then return end
+			pending.status, pending.received = message.Status, true
+		end)
 		pending.thread = task.spawn(function()
 			local active = Anti.current()
 			if not Anti.valid(gen) or Anti.busy() or active or Anti.channel() ~= channel then
 				pending.ok, pending.error, pending.done = false, "kondisi pemain berubah", true
 				return
 			end
-			local ok, result = pcall(channel.SendAsync, channel, Anti.message .. " " .. tostring(Anti.sent + 1))
+			local ok, result = pcall(channel.SendAsync, channel, pending.text, pending.tag)
 			pending.ok = ok
-			if ok then pending.status = result and result.Status else pending.error = tostring(result) end
+			if ok then
+				pending.result = result
+				pending.id = result and result.MessageId
+				if not pending.received then pending.status = result and result.Status end
+			else
+				pending.error = tostring(result)
+			end
 			pending.done = true
 		end)
 	end
@@ -8458,7 +8514,7 @@ do
 	end
 	toggle = section:Toggle({
 		Title = "Cari Malady Aman",
-		Desc = "Cari Grumbleteeth lewat chat berkala. Berhenti otomatis jika Grumbleteeth atau Broken Heart sudah aktif. Malady yang diperoleh tetap mengikuti peluang game.",
+		Desc = "Kirim susunan kata acak secara berkala untuk mencari Grumbleteeth. Berhenti otomatis jika Grumbleteeth atau Broken Heart sudah aktif. Malady yang diperoleh tetap mengikuti peluang game.",
 		Value = false,
 		Callback = function(on)
 			if syncing then return end
