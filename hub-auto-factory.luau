@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.159",
+	version = "0.4.160",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -2143,6 +2143,7 @@ local function descendTo(fromFloorY, toFloorY, corner, gen)
 end
 
 local function startFarm()
+	if Hub.malady and Hub.malady.running then setStatus("tunggu pencarian malady aman selesai"); return end
 	if Hub.ssp and Hub.ssp.running then setStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return end
 	if Hub.surgery and Hub.surgery.running then
 		setStatus("gagal: matikan Auto Surgery terlebih dahulu")
@@ -2875,6 +2876,7 @@ end
 local dropSweepTile
 
 local function startPNB()
+	if Hub.malady and Hub.malady.running then setPNBStatus("tunggu pencarian malady aman selesai"); return end
 	if Hub.ssp and Hub.ssp.running then setPNBStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return end
 	if Hub.surgery and Hub.surgery.running then
 		setPNBStatus("gagal: matikan Auto Surgery terlebih dahulu")
@@ -4149,6 +4151,7 @@ function Clear.work(W, target, canAct)
 end
 
 local function startClearWorld()
+	if Hub.malady and Hub.malady.running then return false, "Tunggu pencarian malady aman selesai." end
 	if Hub.ssp and Hub.ssp.running then return false, "Matikan Auto Open SSP terlebih dahulu." end
 	if Hub.surgery and Hub.surgery.running then return false, "Matikan Auto Surgery terlebih dahulu." end
 	if Farm.running then return Farm.clearWorld, "Matikan Auto Dirt Farm terlebih dahulu." end
@@ -5887,6 +5890,7 @@ local function factoryCycleStep(W, inv, state, seedId, blocked, gen)
 end
 
 local function startFactory(resume)
+	if Hub.malady and Hub.malady.running then setFactoryStatus("tunggu pencarian malady aman selesai"); return false end
 	if Hub.ssp and Hub.ssp.running then setFactoryStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return false end
 	if Hub.surgery and Hub.surgery.running then
 		setFactoryStatus("gagal: matikan Auto Surgery terlebih dahulu")
@@ -7130,6 +7134,7 @@ do
 	end
 
 	function SSP.start()
+		if Hub.malady and Hub.malady.running then SSP.say("tunggu pencarian malady aman selesai"); return false end
 		if SSP.running then return true end
 		if SSP.pending then SSP.say("tunggu request server sebelumnya selesai"); return false end
 		local saved = Hub.recovery.read()
@@ -8260,12 +8265,224 @@ do
 	watchCamera()
 end
 
+--// ===== 8a. MALADY AMAN =====
+-- Malady.count hanya menghitung aktivitas ketika belum ada malady aktif.
+-- Grumbleteeth mengubah chat; Broken Heart memengaruhi surgery. Keduanya
+-- dapat dipertahankan selama farming tanpa mengurangi gem atau daya pukul.
+do
+	local Anti = { running = false, gen = 0, sent = 0, interval = 6, nextSend = 0,
+		message = "Menyiapkan farming", status = "nonaktif", pending = nil, onStatus = nil }
+	Hub.malady = Anti
+	local names = { chat = "Grumbleteeth", surgery = "Broken Heart", punch = "Torn Punching Muscle",
+		gem = "Gem Cuts", jump = "Chicken Feet" }
+
+	function Anti.current()
+		local player = Players.LocalPlayer
+		if not player then return nil, 0 end
+		local key = player:GetAttribute("Malady")
+		local expires = tonumber(player:GetAttribute("MaladyUntil")) or 0
+		if type(key) ~= "string" or key == "" or expires <= os.time() then return nil, 0 end
+		return key, expires - os.time()
+	end
+	function Anti.safe(key)
+		return key == "chat" or key == "surgery"
+	end
+	function Anti.say(message)
+		if Anti.status == message then return end
+		Anti.status = message
+		if Anti.onStatus then pcall(Anti.onStatus, message) end
+	end
+	function Anti.busy()
+		return Farm.running or PNB.running or Factory.running or Surgery.running
+			or (Hub.ssp and Hub.ssp.running) == true
+	end
+	function Anti.stop(reason)
+		Anti.running = false
+		Anti.gen += 1
+		local pending = Anti.pending
+		Anti.pending = nil
+		if pending and pending.thread and not pending.done then pcall(task.cancel, pending.thread) end
+		Anti.say(reason or "pencarian dihentikan")
+		if Anti.onStatus then pcall(Anti.onStatus, Anti.status) end
+	end
+	function Anti.valid(gen)
+		local W = Bind.W
+		return not Hub.dead and Anti.running and Anti.gen == gen and W == Anti.world
+			and W.name == Anti.worldName and W.fg == Anti.grid and not worldPickerVisible()
+	end
+	function Anti.channel()
+		local channels = game:GetService("TextChatService"):FindFirstChild("WorldChannels")
+		local channel = channels and channels:FindFirstChild(Anti.worldName)
+		if channel and channel:IsA("TextChannel") then return channel end
+		return nil
+	end
+	function Anti.step(gen)
+		if not Anti.valid(gen) then
+			Anti.stop("pencarian dihentikan karena world berubah")
+			return
+		end
+		local key, remaining = Anti.current()
+		if Anti.safe(key) then
+			Anti.stop(string.format("Siap farming: %s aktif, sisa %s. Chat otomatis berhenti.", names[key], questDuration(remaining)))
+			return
+		end
+		if Anti.busy() then
+			Anti.stop("pencarian dihentikan; matikan farming, Auto Open SSP, dan Auto Surgery saat mencari")
+			return
+		end
+		if key then
+			Anti.say(string.format("Menunggu %s hilang atau disembuhkan (%s). Malady aktif belum bisa diganti.", names[key] or key, questDuration(remaining)))
+			return
+		end
+		local player = Players.LocalPlayer
+		for _, attr in ipairs({ "MutedUntil", "TapedUntil" }) do
+			if (tonumber(player:GetAttribute(attr)) or 0) > os.time() then
+				Anti.say("menunggu mute/tape berakhir agar chat dapat dikirim")
+				return
+			end
+		end
+		if (tonumber(player:GetAttribute("RecoveringUntil")) or 0) > os.time() then
+			Anti.say("menunggu Recovering selesai agar aktivitas dihitung untuk malady")
+			return
+		end
+		local pending = Anti.pending
+		if pending then
+			if not pending.done then
+				if os.clock() - pending.at > 15 then Anti.stop("pencarian dihentikan: chat tidak membalas") end
+				return
+			end
+			Anti.pending = nil
+			if not pending.ok then
+				Anti.stop("chat gagal: " .. tostring(pending.error))
+				return
+			end
+			if pending.status == Enum.TextChatMessageStatus.Floodchecked then
+				Anti.nextSend = os.clock() + 30
+				Anti.say("chat dibatasi game; menunggu 30 detik")
+				return
+			end
+			if pending.status ~= Enum.TextChatMessageStatus.Success then
+				Anti.stop("chat ditolak game: " .. tostring(pending.status))
+				return
+			end
+			Anti.sent += 1
+			Anti.nextSend = os.clock() + Anti.interval
+			Anti.say(string.format("Mencari Grumbleteeth: %d chat terkirim. Peluang acak setelah ambang chat game.", Anti.sent))
+		end
+		if os.clock() < Anti.nextSend then return end
+		local state = Bind.state()
+		local channel = Anti.channel()
+		if not state or state.active ~= true or state.dead or not channel then
+			Anti.say("menunggu pemain dan channel chat world siap")
+			return
+		end
+		-- Pakai TextChannel world yang sama dengan ChatUI.send bawaan game.
+		-- Satu kiriman menunggu hasil sebelum ada kiriman berikutnya.
+		pending = { at = os.clock(), done = false }
+		Anti.pending = pending
+		pending.thread = task.spawn(function()
+			local active = Anti.current()
+			if not Anti.valid(gen) or Anti.busy() or active or Anti.channel() ~= channel then
+				pending.ok, pending.error, pending.done = false, "kondisi pemain berubah", true
+				return
+			end
+			local ok, result = pcall(channel.SendAsync, channel, Anti.message .. " " .. tostring(Anti.sent + 1))
+			pending.ok = ok
+			if ok then pending.status = result and result.Status else pending.error = tostring(result) end
+			pending.done = true
+		end)
+	end
+	function Anti.start()
+		if Anti.running then return true end
+		if Hub.dead then return false end
+		local key, remaining = Anti.current()
+		if Anti.safe(key) then
+			Anti.say(string.format("Siap farming: %s aktif, sisa %s.", names[key], questDuration(remaining)))
+			return true
+		end
+		if Anti.busy() then
+			Anti.say("matikan farming, Auto Open SSP, dan Auto Surgery sebelum mencari Grumbleteeth")
+			return false
+		end
+		Bind.resolve()
+		local W, state = Bind.W, Bind.state()
+		if not W or type(W.name) ~= "string" or W.name == "" or not state or not state.active or state.dead or worldPickerVisible() then
+			Anti.say("masuk world dan tunggu karakter siap terlebih dahulu")
+			return false
+		end
+		Anti.world, Anti.worldName, Anti.grid = W, W.name, W.fg
+		Anti.running = true
+		Anti.gen += 1
+		Anti.sent, Anti.nextSend = 0, 0
+		Anti.say("mencari Grumbleteeth; chat dikirim ke world ini sampai malady aman aktif")
+		local gen = Anti.gen
+		task.spawn(function()
+			while not Hub.dead and Anti.running and Anti.gen == gen do
+				local ok, err = pcall(Anti.step, gen)
+				if not ok and Anti.gen == gen then Anti.stop("pencarian gagal: " .. tostring(err)) end
+				task.wait(0.25)
+			end
+		end)
+		return true
+	end
+	Hub.onUnload(function() Anti.stop("hub ditutup") end)
+end
+
+--// ===== 8b. TAB =====
 local pnbTab = Window:Tab({ Title = "Auto Farming", Icon = "blocks" })
 local surgeryTab = Window:Tab({ Title = "Surgery", Icon = "heart-pulse" })
 local guardTab = Window:Tab({ Title = "Penjaga World", Icon = "shield" })
 local farmTab = Window:Tab({ Title = "Dirt Farm", Icon = "pickaxe" })
 local moveTab = Window:Tab({ Title = "Gerak", Icon = "footprints" })
 local infoTab = Window:Tab({ Title = "Info", Icon = "info" })
+
+-- ---- Tab Anti Malady ----
+do
+	local Anti = Hub.malady
+	local tab = Window:Tab({ Title = "Anti Malady", Icon = "shield-plus" })
+	local section = tab:Section({ Title = "Malady Aman untuk Farming", Opened = true })
+	section:Paragraph({
+		Title = "Grumbleteeth / Broken Heart",
+		Desc = "Satu malady aktif menghalangi malady lain. Grumbleteeth mengubah chat; Broken Heart memengaruhi surgery. Matikan farming selama mencari. Chat otomatis dikirim ke world ini sampai malady aman aktif. Setelah status Siap, aktifkan farming. Perlindungan berakhir saat malady habis atau disembuhkan.",
+	})
+	local status = section:Paragraph({ Title = "Status Malady Aman", Desc = Anti.status })
+	local toggle
+	local syncing = false
+	Anti.onStatus = function(message)
+		if status.SetDesc then pcall(status.SetDesc, status, message) end
+		if toggle and toggle.Set and toggle.Value ~= Anti.running then
+			syncing = true
+			pcall(toggle.Set, toggle, Anti.running, false)
+			syncing = false
+		end
+	end
+	toggle = section:Toggle({
+		Title = "Cari Malady Aman",
+		Desc = "Cari Grumbleteeth lewat chat berkala. Berhenti otomatis jika Grumbleteeth atau Broken Heart sudah aktif. Malady yang diperoleh tetap mengikuti peluang game.",
+		Value = false,
+		Callback = function(on)
+			if syncing then return end
+			if on then Anti.start() else Anti.stop("pencarian dihentikan manual") end
+			Anti.onStatus(Anti.status)
+		end,
+	})
+	section:Slider({
+		Title = "Jeda chat (detik)",
+		Value = { Min = 5, Max = 30, Default = Anti.interval },
+		Step = 1,
+		Callback = function(value) Anti.interval = math.clamp(math.floor(value), 5, 30) end,
+	})
+	section:Button({
+		Title = "Cek malady sekarang",
+		Callback = function()
+			local key, remaining = Anti.current()
+			local text = key and string.format("Malady %s, sisa %s. %s", key, questDuration(remaining),
+				Anti.safe(key) and "Aman untuk farming gem dan blok." or "Tunggu hilang atau sembuhkan sebelum mencari Grumbleteeth.")
+				or "Belum ada malady aktif."
+			WindUI:Notify({ Title = "Malady", Content = text, Duration = 7 })
+		end,
+	})
+end
 
 -- ---- Tab Surgery ----
 do
@@ -9022,6 +9239,7 @@ farmSec:Button({
 		Factory.stop("dihentikan manual")
 		Surgery.stop("dihentikan manual")
 		Hub.ssp.stop("dihentikan manual")
+		if Hub.malady then Hub.malady.stop("dihentikan manual") end
 		if farmToggle and farmToggle.Set then
 			pcall(farmToggle.Set, farmToggle, false, false)
 		end
@@ -9727,6 +9945,7 @@ Hub.debug = {
 	PNB = PNB,
 	Factory = Factory,
 	Surgery = Surgery,
+	Malady = Hub.malady,
 	SSP = Hub.ssp,
 	Guard = Guard,
 	Clear = Clear,

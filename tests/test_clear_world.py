@@ -145,6 +145,9 @@ local Farm={running=false,clearWorld=false,status="idle"}
 local PNB,Factory={running=false,stop=function() end},{running=false,stop=function() end}
 local surgeryStops=0
 local Surgery={stop=function() surgeryStops+=1 end}
+local maladyStops=0
+Hub.ssp={stop=function() end}
+Hub.malady={stop=function() maladyStops+=1 end}
 local clearStarts,dirtStarts,stops=0,0,0
 local suppressed=0
 local controls={}
@@ -192,6 +195,7 @@ dirt:Set(false);assert(not clear.value and not dirt.value and stops==2)
 clear:Set(true);controls["Stop & lepas semua tombol"].Callback()
 assert(not Farm.running and not clear.value and not dirt.value and stops==3)
 assert(surgeryStops==1,"shared Stop also pauses Auto Surgery")
+assert(maladyStops==1,"shared Stop also cancels safe-malady preparation")
 assert(suppressed>0,"programmatic status updates suppress deferred WindUI callbacks")
 print("PASS actual UI callbacks, mutual toggle synchronization and shared Stop button")
 end
