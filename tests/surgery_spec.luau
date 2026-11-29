@@ -313,6 +313,25 @@ task.spawn(function()
 	print("PASS after one failed rescue transfusion, Defibrillator takes priority")
 
 	binding, gen = reset()
+	local brokenHeart = patient({diagnosis = "Broken Heart", status = "Heart stopped",
+		pulse = "Extremely weak", pool = 2, usable = {defib = true, transfusion = true, sponge = true}})
+	Surgery.state = brokenHeart
+	queue = {
+		{action = "use", arg = 4312, payload = {removed = 4312, state = table.clone(brokenHeart)}},
+		{action = "use", arg = 4312, payload = {removed = 4312, state = patient({done = "won"})}},
+	}
+	for _=1,3 do Surgery.step(binding, gen) end
+	assert(Surgery.won == 1 and #calls == 2 and inv:count(4310) == 10)
+	Surgery.stop()
+	chosen({diagnosis = "Broken Heart", status = "Heart stopped", pool = 4, pulse = "Extremely weak",
+		usable = {sponge = true, transfusion = true}}, 1258)
+	chosen({diagnosis = "Broken Heart", bones = {0,2}, incisions = 1, pool = 2,
+		usable = {pins = true, sponge = true, anesthetic = true}}, 1258)
+	chosen({diagnosis = "Broken Heart", bones = {0,2}, incisions = 1, pool = 1,
+		usable = {pins = true, sponge = true, anesthetic = true}}, 4308)
+	print("PASS Broken Heart uses both available shocks and clears low visibility before using Pins")
+
+	binding, gen = reset()
 	local dirty = patient({dirt = 3, usable = {antiseptic = true, scalpel = true}})
 	Surgery.state = dirty
 	for i=1,5 do

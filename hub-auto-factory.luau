@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.158",
+	version = "0.4.159",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -6251,6 +6251,7 @@ do
 		local feverTrend = number("fever")
 		local fever = feverTrend > 0 or temp > 100
 		local diagnosed = type(state.diagnosis) == "string" and state.diagnosis ~= ""
+		local brokenHeart = diagnosed and state.diagnosis:lower():find("broken heart", 1, true) ~= nil
 		local canFix = state.canFix and not (usable.sponge and not usable.anesthetic)
 		local needsIncision = not state.fixed and incisions < number("need")
 		local canClose = usable.stitches and not shattered and (incisions > 0 or bleed > 0)
@@ -6263,7 +6264,9 @@ do
 		if state.status == "Heart stopped" then
 			-- Pada versi game ini darah sangat rendah dapat memicu henti jantung
 			-- kembali. Coba satu transfusi, lalu jangan menunda Defibrillator lagi.
-			if state.pulse == "Extremely weak" and usable.transfusion
+			-- Broken Heart bisa menghentikan jantung meski darah cukup, jadi
+			-- sisakan kesempatan untuk mengulang Defibrillator jika gagal.
+			if not brokenHeart and state.pulse == "Extremely weak" and usable.transfusion
 				and (not usable.defib or inv:count(byKey.transfusion[2]) > 0)
 				and not (lastAttempt and lastAttempt.transfusedDuringArrest) then return use("transfusion") end
 			if usable.defib then return use("defib") end
@@ -6295,6 +6298,11 @@ do
 			if usable.clamp then return use("clamp") end
 		end
 		if state.pulse == "Weak" and usable.transfusion then return use("transfusion") end
+		-- Clear visibility before an important Broken Heart action while the
+		-- heart is still beating, so resuscitation won't lose a turn to Sponge.
+		if brokenHeart and pool >= 2 and usable.sponge and (usable.pins or canFix) then
+			return use("sponge")
+		end
 		-- Diagnosis resmi membuka jumlah tulang. Sebutan penyakit saja bisa berupa petunjuk.
 		if not canFix and (not diagnosed or not bones) and usable.ultrasound then return use("ultrasound") end
 		if not diagnosed and not canFix then
