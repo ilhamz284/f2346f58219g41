@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.156",
+	version = "0.4.157",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -6232,11 +6232,12 @@ do
 		-- Tidak mengirim quit: operasi yang dijeda tetap bisa dilanjutkan manual.
 		Surgery.say(reason or "Auto Surgery dimatikan")
 	end
-	function Surgery.choose(state, inv)
+	function Surgery.choose(state, inv, lastAttempt)
 		if type(state) ~= "table" or type(state.usable) ~= "table" then return nil, nil, "kondisi pasien belum terbaca" end
 		local usable = state.usable
-		local bones = type(state.bones) == "table" and state.bones or {}
-		local shattered = (tonumber(bones[2]) or 0) > 0
+		local bones = type(state.bones) == "table" and state.bones or nil
+		local broken = bones and (tonumber(bones[1]) or 0) or 0
+		local shattered = bones and (tonumber(bones[2]) or 0) > 0
 		-- Near coma masih membolehkan tombol anesthetic, tetapi dosis tambahan
 		-- membunuh pasien. Hanya beri obat saat sadar atau mulai bangun.
 		local needsAnesthetic = state.status == "Awake" or state.status == "Coming to"
@@ -6246,77 +6247,109 @@ do
 			return "use", tool[2], tool[3]
 		end
 		local function number(key) return tonumber(state[key]) or 0 end
+		local incisions, bleed, temp = number("incisions"), number("bleed"), number("temp")
+		local feverTrend = number("fever")
+		local fever = feverTrend > 0 or temp > 100
+		local diagnosed = type(state.diagnosis) == "string" and state.diagnosis ~= ""
+		local canFix = state.canFix and not (usable.sponge and not usable.anesthetic)
+		local needsIncision = not state.fixed and incisions < number("need")
+		local canClose = usable.stitches and not shattered and (incisions > 0 or bleed > 0)
+			and (state.fixed or (diagnosed and number("need") == 0 and not state.canFix))
+		local function treatFever()
+			if usable.antibiotics then return use("antibiotics") end
+			if usable.labkit then return use("labkit") end
+			return nil, nil, "obat demam belum tersedia; periksa pasien secara manual"
+		end
 		if state.status == "Heart stopped" then
-			-- Pada darah yang sangat rendah, Defibrillator saja membuat jantung
-			-- langsung berhenti lagi pada aksi yang sama. Isi darah lebih dulu.
-			if state.pulse == "Extremely weak" and usable.transfusion then return use("transfusion") end
+			-- Pada versi game ini darah sangat rendah dapat memicu henti jantung
+			-- kembali. Coba satu transfusi, lalu jangan menunda Defibrillator lagi.
+			if state.pulse == "Extremely weak" and usable.transfusion
+				and (not usable.defib or inv:count(byKey.transfusion[2]) > 0)
+				and not (lastAttempt and lastAttempt.transfusedDuringArrest) then return use("transfusion") end
 			if usable.defib then return use("defib") end
 			-- Darah/woozy dapat membatasi seluruh panel ke Sponge, termasuk
 			-- ketika jantung berhenti. Buka akses dulu, lalu pilih Defibrillator.
 			if usable.sponge then return use("sponge") end
 			return nil, nil, "Defibrillator belum bisa dipakai; periksa pasien secara manual"
 		end
-		if (number("pool") >= 4 or state.woozy) and usable.sponge then return use("sponge") end
+		local pool = number("pool")
+		if usable.sponge and (pool >= 4 or state.woozy or (not usable.anesthetic and (state.canFix or pool >= 2))) then
+			return use("sponge")
+		end
 		if state.pulse == "Extremely weak" and usable.transfusion then return use("transfusion") end
-		if number("temp") > 107 and usable.antibiotics then return use("antibiotics") end
+		if temp > 107 and (usable.antibiotics or usable.labkit) then return treatFever() end
 		-- Perdarahan luar tanpa sayatan bisa dijahit sebelum diagnosis/bius.
 		-- Menghentikan sumber darah lebih awal mencegah rangkaian transfusi.
-		if number("incisions") == 0 and number("bleed") > 0 and usable.stitches then return use("stitches") end
-		-- Pasien yang mulai sadar saat luka terbuka perlu dibius sebelum aksi lain.
-		if number("incisions") > 0 and usable.anesthetic
-			and needsAnesthetic then return use("anesthetic") end
-		if state.pulse == "Weak" and usable.transfusion then return use("transfusion") end
-		-- Diagnosis dulu sebelum persiapan rutin. Nama penyakit bisa sudah
-		-- terlihat sebagai petunjuk walau Ultrasound belum dilakukan.
-		if number("incisions") == 0 and type(state.bones) ~= "table" and usable.ultrasound then return use("ultrasound") end
-		if not state.diagnosis then
-			if usable.ultrasound then return use("ultrasound") end
-			if usable.labkit then return use("labkit") end
-			return nil, nil, "diagnosis belum tersedia; periksa pasien secara manual"
-		end
-		-- Setelah masalah organ dan tulang hancur selesai, tutup sumber darah.
-		-- Tulang yang tinggal patah bisa ditangani Splint dari luar setelah jahit.
-		-- Menunda jahit demi kebersihan/diagnostik bisa memicu siklus darah,
-		-- infeksi, dan transfusi meski tulangnya sudah berhasil diperbaiki.
-		if state.fixed and state.diagnosis and usable.stitches and number("temp") <= 107
-			and not shattered
-			and (number("incisions") > 0 or number("bleed") > 0) then return use("stitches") end
+		if incisions == 0 and bleed > 0 and usable.stitches then return use("stitches") end
+		-- Selesaikan penutupan satu sayatan jika pasien baru mulai bangun.
+		if canClose and incisions == 1 and state.status == "Coming to" then return use("stitches") end
+		if incisions > 0 and usable.anesthetic and needsAnesthetic then return use("anesthetic") end
+		if canClose then return use("stitches") end
 		-- Luka terbuka tetap menghasilkan perdarahan ringan setelah Clamp.
 		-- Mengejar nol membuat bot mengulang Clamp dan tidak pernah Fix It / jahit.
 		-- Perdarahan berat didahulukan dari kebersihan agar transfusi tidak
 		-- dihabiskan untuk mengganti darah yang terus hilang setiap aksi.
-		if number("bleed") > math.max(1, number("incisions") * 0.5) and usable.clamp then return use("clamp") end
-		-- Lokasi kotor dapat langsung menimbulkan infeksi lagi pada aksi yang
-		-- sama setelah antibiotik berhasil. Bersihkan dulu jika suhu belum kritis.
-		-- 1 = Not sanitized, 2 = Unclean, 3 = Unsanitary. Jangan mengejar
-		-- Clean pada setiap aksi ketika lokasi baru sedikit kotor.
-		if number("dirt") >= 2 and usable.antiseptic then return use("antiseptic") end
-		if (number("temp") > 100 or number("fever") > 0) and usable.antibiotics then return use("antibiotics") end
-		if number("fever") > 0 and not usable.antibiotics and usable.labkit then return use("labkit") end
-		local needsIncision = shattered or (not state.fixed and number("incisions") < number("need"))
-		if needsIncision and usable.anesthetic and needsAnesthetic then return use("anesthetic") end
-		if (tonumber(bones[1]) or 0) > 0 and usable.splint then return use("splint") end
+		if incisions > 0 and bleed > math.max(1, incisions * 0.5) then
+			-- Jika organ sudah beres, kurangi sayatan sambil menyisakan akses untuk Pins.
+			if state.fixed and incisions > 1 and usable.pins and usable.stitches then return use("stitches") end
+			if usable.clamp then return use("clamp") end
+		end
+		if state.pulse == "Weak" and usable.transfusion then return use("transfusion") end
+		-- Diagnosis resmi membuka jumlah tulang. Sebutan penyakit saja bisa berupa petunjuk.
+		if not canFix and (not diagnosed or not bones) and usable.ultrasound then return use("ultrasound") end
+		if not diagnosed and not canFix then
+			if fever and usable.antibiotics then return use("antibiotics") end
+			if usable.labkit then return use("labkit") end
+			return nil, nil, "diagnosis belum tersedia; periksa pasien secara manual"
+		end
+		-- Kebersihan membantu saat infeksi sudah aktif atau sebelum membuka sayatan.
+		-- Jika perbaikan sudah bisa dilakukan, hindari menunda hanya untuk membersihkan.
+		if canFix and not shattered and temp <= 102 and feverTrend <= 1 then return "fix", nil, "Fix It!" end
+		local dirt = number("dirt")
+		local preparingIncision = not canFix and (needsIncision or (shattered and not usable.pins))
+		if usable.antiseptic and ((dirt >= 2 and fever)
+			or (preparingIncision and dirt >= (incisions == 0 and 2 or 3))) then return use("antiseptic") end
+		if fever and (usable.antibiotics or usable.labkit) then return treatFever() end
+		if canFix and (not shattered or not usable.pins) then return "fix", nil, "Fix It!" end
+		if (needsIncision or shattered) and usable.anesthetic and needsAnesthetic then return use("anesthetic") end
+		if broken > 0 and usable.splint then return use("splint") end
 		if shattered then
-			if usable.pins then return use("pins") end
+			if incisions > 0 and usable.pins then return use("pins") end
 			-- fixed hanya menandai masalah organ; tulang hancur tetap perlu
 			-- dibuka sampai server menyediakan Pins, walau need tidak ada.
-			if usable.scalpel then return use("scalpel") end
+			if usable.scalpel and not needsAnesthetic then return use("scalpel") end
 			return nil, nil, "Pins belum tersedia; periksa akses ke tulang hancur"
 		end
-		-- Ikuti syarat tombol Fix It milik UI game, termasuk hambatan visibilitas.
-		if state.canFix and not (usable.sponge and not usable.anesthetic) then return "fix", nil, "Fix It!" end
-		if not state.fixed and number("incisions") < number("need") and usable.scalpel then return use("scalpel") end
-		if usable.stitches and (number("incisions") > 0 or number("bleed") > 0)
-			and (state.fixed or not state.need or number("need") == 0) then return use("stitches") end
-		if number("pool") > 0 and usable.sponge then return use("sponge") end
-		if not state.fixed and usable.labkit then return use("labkit") end
-		if not state.fixed and usable.ultrasound then return use("ultrasound") end
+		if needsIncision and usable.scalpel and not needsAnesthetic then return use("scalpel") end
 		return nil, nil, "tidak ada langkah surgery yang sesuai; lanjutkan manual"
+	end
+	-- Ukur efek yang memang diharapkan dari alat, bukan perubahan log atau efek samping.
+	local function madeProgress(action, id, before, after)
+		if after.done then return true end
+		local function value(s, key) return tonumber(s[key]) or 0 end
+		local function less(key) return value(after, key) < value(before, key) end
+		local function boneCount(s, i) return type(s.bones) == "table" and (tonumber(s.bones[i]) or 0) or 0 end
+		local newDiagnosis = after.diagnosis and after.diagnosis ~= before.diagnosis
+		if action == "fix" then return (after.fixed and not before.fixed) or not after.canFix or newDiagnosis end
+		if id == byKey.ultrasound[2] then return newDiagnosis or (not before.bones and after.bones) end
+		if id == byKey.labkit[2] then return newDiagnosis or ((after.usable or {}).antibiotics and not before.usable.antibiotics) end
+		if id == byKey.antiseptic[2] then return less("dirt") end
+		if id == byKey.antibiotics[2] then return less("temp") or less("fever") end
+		if id == byKey.clamp[2] then return less("bleed") end
+		if id == byKey.stitches[2] then return less("incisions") or less("bleed") end
+		if id == byKey.scalpel[2] then return value(after, "incisions") > value(before, "incisions") end
+		if id == byKey.splint[2] then return boneCount(after, 1) < boneCount(before, 1) end
+		if id == byKey.pins[2] then return boneCount(after, 2) < boneCount(before, 2) end
+		if id == byKey.sponge[2] then return less("pool") or (before.woozy and not after.woozy) end
+		if id == byKey.transfusion[2] then
+			return after.pulse ~= before.pulse and (after.pulse == "Strong" or after.pulse == "Steady" or after.pulse == "Weak")
+		end
+		return after.status ~= before.status
 	end
 	function Surgery.detach()
 		local binding = Surgery.binding
 		if binding and binding.original then pcall(hookfunction, binding.render, binding.original) end
-		Surgery.binding, Surgery.state = nil, nil
+		Surgery.binding, Surgery.state, Surgery.lastAttempt = nil, nil, nil
 	end
 	function Surgery.attach()
 		local W, inv = Bind.W, Bind.inv
@@ -6370,7 +6403,9 @@ do
 		Surgery.pending = pending
 		debug.setupvalue(binding.open, binding.busyIndex, true)
 		task.spawn(function()
-			local result = table.pack(pcall(binding.call, "Surgery", action, table.unpack(args, 1, args.n)))
+			local result = if Surgery.alive(gen, binding)
+				then table.pack(pcall(binding.call, "Surgery", action, table.unpack(args, 1, args.n)))
+				else table.pack(false, "operasi dihentikan sebelum langkah dikirim")
 			local payload = result[1] and result[2]
 			-- Saat dijeda, ACK tetap diterapkan sekali. Snapshot world baru tidak
 			-- boleh dikurangi lagi oleh jawaban operasi dari world sebelumnya.
@@ -6425,10 +6460,10 @@ do
 	end
 	function Surgery.step(binding, gen)
 		if not Surgery.alive(gen, binding) then return 0.2 end
-		if debug.getupvalue(binding.open, binding.busyIndex) then return 0.2 end
+		if Surgery.pending or debug.getupvalue(binding.open, binding.busyIndex) then return 0.2 end
 		local state = Surgery.state
 		if state and state.done then
-			Surgery.state = nil
+			Surgery.state, Surgery.lastAttempt = nil, nil
 			Surgery.steps = 0
 			if state.done ~= "won" then
 				Surgery.lost += 1
@@ -6458,17 +6493,32 @@ do
 			local started, err = Surgery.request(binding, gen, "start", target.x, target.y)
 			if not Surgery.alive(gen, binding) then return 1 end
 			if not started then Surgery.stop(err) end
-			Surgery.steps = 0
+			Surgery.steps, Surgery.lastAttempt = 0, nil
 			return 0.7
 		end
-		local action, id, detail = Surgery.choose(state, binding.inv)
+		local last = Surgery.lastAttempt
+		if last and last.state ~= state then last = nil end
+		local action, id, detail = Surgery.choose(state, binding.inv, last)
 		if not action then Surgery.stop(detail); return 1 end
 		if Surgery.steps >= 200 then Surgery.stop("batas langkah tercapai; periksa kondisi pasien secara manual"); return 1 end
+		local stalled = last and last.action == action and last.id == id and last.stalled or 0
+		if stalled >= 5 then
+			Surgery.stop("5 percobaan " .. detail .. " tanpa perbaikan; periksa pasien secara manual")
+			return 1
+		end
 		Surgery.say(string.format("%s | %s | suhu %.1f | langkah %d | berhasil %d", detail,
 			tostring(state.diagnosis or "diagnosis belum diketahui"), tonumber(state.temp) or 0, Surgery.steps + 1, Surgery.won))
 		local result, reason = Surgery.request(binding, gen, action, id)
 		if not Surgery.alive(gen, binding) then return 1 end
-		if not result then Surgery.stop(reason) else Surgery.steps += 1 end
+		if not result then Surgery.stop(reason); return 1 end
+		Surgery.steps += 1
+		local nextState = result.state
+		Surgery.lastAttempt = {
+			action = action, id = id, state = nextState,
+			stalled = madeProgress(action, id, state, nextState) and 0 or stalled + 1,
+			transfusedDuringArrest = state.status == "Heart stopped" and nextState.status == "Heart stopped"
+				and (id == byKey.transfusion[2] or (last and last.transfusedDuringArrest)),
+		}
 		return 0.7
 	end
 	function Surgery.start()
@@ -6508,8 +6558,7 @@ do
 	end
 	Hub.onUnload(function()
 		Surgery.stop("hub ditutup")
-		local binding = Surgery.binding
-		if binding then pcall(debug.setupvalue, binding.open, binding.busyIndex, false) end
+		-- A request that is already in flight releases the native lock on its own.
 		Surgery.detach()
 	end)
 end
@@ -8198,7 +8247,7 @@ do
 	local section = surgeryTab:Section({ Title = "Auto Surgery", Opened = true })
 	section:Paragraph({
 		Title = "Cara pakai",
-		Desc = "Siapkan seluruh alat surgery, berdiri dekat Surg-E atau Train-E, lalu nyalakan Auto Surgery. Robot terdekat dalam jangkauan diproses otomatis, lalu lanjut robot berikutnya. Surg-E memakai alat dari inventory; Train-E mengikuti aturan latihan game.",
+		Desc = "Siapkan seluruh alat surgery, berdiri dekat Surg-E atau Train-E, lalu nyalakan Auto Surgery. Robot terdekat diproses otomatis. Jika ingin memulai manual, nyalakan fitur sebelum memulai operasi agar kondisi pasien terbaca.",
 	})
 	local toggle
 	local status = section:Paragraph({ Title = "Status Surgery", Desc = Surgery.status })
@@ -8210,7 +8259,7 @@ do
 	end
 	toggle = section:Toggle({
 		Title = "Auto Surgery",
-		Desc = "Pilih alat dari kondisi pasien. Matikan untuk jeda dan lanjut manual. Nyalakan sebelum memulai operasi manual agar kondisinya terbaca.",
+		Desc = "Utamakan kondisi darurat, lalu diagnosis dan tangani sesuai opsi pasien. Berhenti setelah 5 percobaan alat yang sama tanpa perbaikan. Matikan untuk jeda dan lanjut manual.",
 		Value = false,
 		Callback = function(on)
 			if on then Surgery.start() else Surgery.stop("Auto Surgery dimatikan") end

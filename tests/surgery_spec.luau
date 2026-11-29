@@ -94,7 +94,7 @@ task.spawn(function()
 	chosen({woozy = true, pool = 2, usable = {sponge = true}}, 1258)
 	chosen({pulse = "Weak", usable = {transfusion = true, scalpel = true}}, 4310)
 	chosen({pulse = "Extremely weak", usable = {transfusion = true, splint = true}}, 4310)
-	chosen({bleed = 2, usable = {clamp = true}}, 4314)
+	chosen({incisions = 1, bleed = 2, usable = {clamp = true}}, 4314)
 	chosen({woozy = true, pool = 0, usable = {sponge = true}}, 1258)
 	chosen({status = "Coming to", incisions = 1, dirt = 3, bleed = 0.5,
 		usable = {anesthetic = true, antiseptic = true, clamp = true}}, 1262)
@@ -140,7 +140,7 @@ task.spawn(function()
 	chosen({diagnosis = false, usable = {ultrasound = true}}, 4316)
 	chosen({diagnosis = false, usable = {labkit = true}}, 4318)
 	chosen({bones = {1,0}, usable = {splint = true}}, 1268)
-	chosen({bones = {0,1}, usable = {pins = true}}, 4308)
+	chosen({bones = {0,1}, incisions = 1, usable = {pins = true}}, 4308)
 	chosen({diagnosis = "Broken Leg", bones = {0,1}, fixed = true, need = false,
 		status = "Awake", usable = {anesthetic = true, scalpel = true, stitches = true}}, 1262)
 	chosen({diagnosis = "Broken Leg", bones = {0,1}, fixed = true, need = false,
@@ -169,6 +169,22 @@ task.spawn(function()
 	action = Surgery.choose(patient({fixed = false, incisions = 1, usable = {stitches = true}}), inv)
 	assert(not action, "do not close before repair")
 	print("PASS condition priorities, diagnoses, bones, Fix It prerequisites and missing tools")
+
+	chosen({status = "Awake", diagnosis = "Lung Tumor", incisions = 1, bones = false,
+		usable = {ultrasound = true, anesthetic = true, scalpel = true}}, 1262)
+	chosen({status = "Coming to", fixed = true, incisions = 1,
+		usable = {anesthetic = true, stitches = true, antiseptic = true}}, 1270)
+	chosen({diagnosis = "Massive Trauma", fixed = true, incisions = 3, bleed = 3, bones = {0,1},
+		usable = {pins = true, stitches = true, clamp = true}}, 1270)
+	chosen({status = "Awake", diagnosis = false, temp = 108, fever = 3,
+		usable = {ultrasound = true, labkit = true}}, 4318)
+	assert(Surgery.choose(patient({incisions = 2, dirt = 3, temp = 101, fever = 1, canFix = true,
+		usable = {antiseptic = true, antibiotics = true, anesthetic = true}}), inv) == "fix")
+	assert(not Surgery.choose(patient({status = "Awake", usable = {scalpel = true}}), inv),
+		"do not cut an awake patient even when the option is offered")
+	assert(not Surgery.choose(patient({bones = {0,0}, need = false, usable = {labkit = true, ultrasound = true}}), inv),
+		"do not repeat diagnostic tools after their results are already available")
+	print("PASS guide priorities: fever emergency, finish a ready repair, close safely, avoid repeated diagnosis")
 
 	local binding, gen = reset()
 	W.fg[0] = {[1] = 4296, [3] = 8558, [9] = 4296}
@@ -233,6 +249,44 @@ task.spawn(function()
 	Surgery.stop()
 	print("PASS observed incision bleeding, failed Fix It retry and stitch completion without Clamp starvation")
 
+	binding, gen = reset()
+	local arrested = patient({status = "Heart stopped", pulse = "Extremely weak",
+		usable = {transfusion = true, defib = true}})
+	Surgery.state = arrested
+	queue = {
+		{action = "use", arg = 4310, payload = {removed = 4310, state = table.clone(arrested)}},
+		{action = "use", arg = 4312, payload = {removed = 4312, state = patient({done = "won"})}},
+	}
+	for _=1,3 do Surgery.step(binding, gen) end
+	assert(Surgery.won == 1 and #calls == 2 and inv:count(4310) == 9)
+	Surgery.stop()
+	print("PASS after one failed rescue transfusion, Defibrillator takes priority")
+
+	binding, gen = reset()
+	local dirty = patient({dirt = 3, usable = {antiseptic = true, scalpel = true}})
+	Surgery.state = dirty
+	for i=1,5 do
+		local failed = table.clone(dirty); failed.log = {"attempt " .. i}
+		queue[i] = {action = "use", arg = 1264, payload = {removed = 1264, state = failed}}
+	end
+	for _=1,6 do Surgery.step(binding, gen) end
+	assert(#calls == 5 and inv:count(1264) == 5 and not Surgery.running and Surgery.status:find("tanpa perbaikan"))
+	print("PASS repeated Antiseptic failures stop without spending a sixth tool")
+
+	binding, gen = reset()
+	local deepCut = patient({diagnosis = "Brain Tumor", bones = {0,0}, need = 5, usable = {scalpel = true}})
+	Surgery.state = deepCut
+	for i=1,5 do
+		local advanced = table.clone(deepCut)
+		advanced.incisions, advanced.bleed, advanced.canFix = i, i*.5, i==5
+		queue[i] = {action = "use", arg = 1260, payload = {removed = 1260, state = advanced}}
+	end
+	queue[6] = {action = "fix", payload = {state = patient({done = "won"})}}
+	for _=1,7 do Surgery.step(binding, gen) end
+	assert(Surgery.won == 1 and #calls == 6 and inv:count(1260) == 5)
+	Surgery.stop()
+	print("PASS tool repetition progresses through all required incisions before Fix It")
+
 	-- Train-E nyata mengubah tulang hancur -> patah setelah Pins. Near coma
 	-- tetap menawarkan anesthetic, tetapi tidak boleh diberi dosis lagi.
 	binding, gen = reset()
@@ -277,6 +331,18 @@ task.spawn(function()
 	task.wait(1)
 	assert(not Surgery.pending and not ups[nativeOpen][1] and inv:count(4312) == 9 and #calls == 1)
 	print("PASS Stop cancels future actions while applying its pending server result once")
+
+	binding, gen = reset()
+	local spawn = task.spawn
+	task.spawn = function(fn)
+		task.spawn = spawn
+		Surgery.stop("pause before send")
+		spawn(fn)
+	end
+	assert(not Surgery.request(binding, gen, "use", 4316))
+	task.wait(0.1)
+	assert(#calls == 0 and not Surgery.pending and not ups[nativeOpen][1])
+	print("PASS a canceled queued request sends no tool action")
 
 	binding, gen = reset()
 	queue = {{action = "use", delay = 13, payload = {removed = 1258, state = patient({pool = 0})}}}
