@@ -144,6 +144,16 @@ collectDropsNearby(W,inv,state,0.9)
 assert(rpcCount==before,"timeout backs off instead of repeating immediately")
 print("PASS zero/timeout safety and retry backoff")
 
+local desynced=drop(44,2)
+W.drops={desynced};Factory.running=true;inv.n=189;serverGot=0
+collectDropsNearby(W,inv,state,0.9)
+assert(DropMemory.inventoryCheck and desynced.n==2,"zero acknowledgement with room queues an inventory check")
+DropMemory.inventoryCheck=nil;desynced.refused=clock;before=rpcCount
+collectDropsNearby(W,inv,state,0.9)
+assert(DropMemory.inventoryCheck and rpcCount==before,"native refusal queues a check without a duplicate take")
+Factory.running=false;DropMemory.inventoryCheck=nil;inv.n=18
+print("PASS local 189/200 refusal triggers recovery for native and script pickups")
+
 local old=drop(7,3)
 W.drops={old}; serverGot=3; serverDelay=4
 collectDropsNearby(W,inv,state,0.9)

@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.163",
+	version = "0.4.164",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -2324,6 +2324,7 @@ local function syncDropMemory(W, drops)
 		DropMemory.records, DropMemory.pruneAt = {}, 0
 		DropMemory.setter, DropMemory.setterList, DropMemory.setterRetryAt = nil, nil, 0
 		DropMemory.retryAt = {}
+		DropMemory.inventoryCheck = nil
 		Factory.ignoredDrops, Factory.dropTakeFailures = {}, {}
 	end
 	-- Pakai snapshot yang sudah diminta kolektor, tanpa panggilan dropList
@@ -2367,6 +2368,7 @@ local function recordDropTake(W, drop, taken, state, room)
 	if room <= 0 or not state or not state.grounded
 		or standingFloor(state) ~= math.floor(drop.y) + 1 then return end
 	if not dropInReach(drop, state) then return end
+	DropMemory.noteRefusal(drop, state, room)
 	local record = DropMemory.records[drop.uid]
 	if not record then
 		record = { id = drop.id, n = drop.n, x = drop.x, y = drop.y, failures = 0,
@@ -2388,6 +2390,13 @@ local function recordDropTake(W, drop, taken, state, room)
 	record.capacityRoom, record.capacityFailures = nil, nil
 	record.failures = (record.failures or 0) + 1
 	if record.failures >= 3 then record.ignore = true end
+end
+
+function DropMemory.noteRefusal(drop, state, room)
+	if Factory.running and room > 0 and dropInReach(drop, state)
+		and (drop.id == Factory.baseId or drop.id == Factory.pairId or drop.id == Factory.seedId) then
+		DropMemory.inventoryCheck = true
+	end
 end
 
 local function dropNeedsRoom(drop, room)
@@ -2436,10 +2445,12 @@ end
 
 local function requestDropTake(W, inv, drop, state, room, alive)
 	local now = os.clock()
+	local recentlyRefused = now - (tonumber(drop.refused) or -math.huge) < 1
+	if recentlyRefused then DropMemory.noteRefusal(drop, state, room) end
 	if (tonumber(drop.n) or 0) <= 0 or dropIgnored(W, drop) then return false, 0, "gone" end
 	if drop.display or drop.pending or drop.taking then return false, 0, "pending" end
 	if now < (tonumber(drop.readyAt) or 0) or now < (DropMemory.retryAt[drop.uid] or 0)
-		or now - (tonumber(drop.refused) or -math.huge) < 1 then return false, 0, "cooldown" end
+		or recentlyRefused then return false, 0, "cooldown" end
 	-- Satu request yang belum dibalas saja. ask() bawaan dapat menunggu 5 dtk;
 	-- loop factory tidak ikut tertahan dan tidak mengirim request duplikat.
 	if DropMemory.inFlight then return false, 0, "pending" end
@@ -4851,7 +4862,8 @@ end
 -- jumlah dari drop yang ditolak. Tidak ada polling per-frame / remote take baru.
 function Factory.syncInventory(W, inv, blockId, seedId)
 	local now = os.clock()
-	if DropMemory.inFlight then return false, "pending" end
+	local nativeTakes = W.waits and W.waits.took
+	if DropMemory.inFlight or (nativeTakes and next(nativeTakes)) then return false, "pending" end
 	if now < (Factory.inventorySyncAt or 0) then return false, "cooldown" end
 	Factory.inventorySyncAt = now + 10
 	local context = Bind.context
@@ -4871,13 +4883,15 @@ function Factory.syncInventory(W, inv, blockId, seedId)
 	if Hub.dead or Bind.W ~= W or W.fg ~= grid or W.name ~= name or Bind.inv ~= inv then
 		return false, "world"
 	end
+	nativeTakes = W.waits and W.waits.took
+	if DropMemory.inFlight or (nativeTakes and next(nativeTakes)) then return false, "pending" end
 	local counts = {}
 	for _, slot in pairs(data.slots) do
 		if type(slot) ~= "table" or type(slot[1]) ~= "number" or type(slot[2]) ~= "number"
 			or slot[2] < 0 or slot[2] % 1 ~= 0 then return false, "response" end
 		counts[slot[1]] = (counts[slot[1]] or 0) + slot[2]
 	end
-	local applied = {}
+	local applied, complete = {}, true
 	for _, id in ipairs(ids) do
 		local target = counts[id] or 0
 		-- Jangan menimpa pickup yang masuk selama menunggu jawaban server.
@@ -4886,9 +4900,23 @@ function Factory.syncInventory(W, inv, blockId, seedId)
 			local delta = target - current
 			if delta > 0 then pcall(inv.add, inv, id, delta)
 			elseif delta < 0 then pcall(inv.remove, inv, id, -delta) end
-			applied[id] = target
+			local verified, corrected = pcall(inv.count, inv, id)
+			if verified and corrected == target then
+				applied[id] = target
+				if delta ~= 0 then
+					-- UID yang ditolak karena jumlah lokal salah harus bisa dicoba lagi.
+					for uid, record in pairs(DropMemory.records or {}) do
+						if record.id == id and record.failures ~= nil then DropMemory.records[uid] = nil end
+					end
+				end
+			else
+				complete = false
+			end
+		else
+			complete = false
 		end
 	end
+	if complete and #ids > 0 then DropMemory.inventoryCheck = nil end
 	Factory.inventorySync = { at = now, before = before, server = counts, applied = applied }
 	Factory.collectNeedsRoom, Factory.blockedDropId = false, nil
 	return true
@@ -5197,9 +5225,11 @@ local function factoryCollectDrop(W, inv, state, blocked, gen, itemId)
 	if DropMemory.inFlight then return "pending", #drops end
 	local ready, now = {}, os.clock()
 	for _, drop in ipairs(drops) do
+		local recentlyRefused = now - (tonumber(drop.refused) or -math.huge) < 1
+		if recentlyRefused then DropMemory.noteRefusal(drop, state, room) end
 		if not drop.taking and now >= (tonumber(drop.readyAt) or 0)
 			and now >= (DropMemory.retryAt[drop.uid] or 0)
-			and now - (tonumber(drop.refused) or -math.huge) >= 1 then
+			and not recentlyRefused then
 			table.insert(ready, drop)
 		end
 	end
@@ -6133,6 +6163,10 @@ local function startFactory(resume)
 						setFactoryStatus("Factory: kembali ke " .. worldName .. "; lanjut " .. Factory.phase)
 					end
 					local currentSeed = Factory.seedId
+					if DropMemory.inventoryCheck and DropMemory.world == W and DropMemory.grid == W.fg then
+						Factory.syncInventory(W, inv, Factory.baseId or Factory.pairId, currentSeed)
+						if not factoryAlive(gen) then break end
+					end
 					local currentFloor = standingFloor(s)
 					if Factory.cycle then
 						task.wait(factoryCycleStep(W, inv, s, currentSeed, blocked, gen))

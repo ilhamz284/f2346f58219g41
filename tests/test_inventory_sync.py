@@ -50,6 +50,20 @@ assert(Factory.syncInventory(W,inv,954,955) and inv:count(954)==149 and inv:coun
  "aggregate server slots and apply both positive and negative corrections")
 print("PASS server-only counts, genuine 199, slot aggregation, missing item and bounded requests")
 
+reset();inv.counts[954]=189;DropMemory.inventoryCheck=true
+DropMemory.records={[20]={id=954,failures=3,ignore=true},[21]={id=954,ignore=true},[22]={id=955,failures=3}}
+assert(Factory.syncInventory(W,inv,954,955) and inv:count(954)==200)
+assert(not DropMemory.inventoryCheck and not DropMemory.records[20] and DropMemory.records[21] and DropMemory.records[22],
+ "reconcile a rejected stack well below 199 and reopen only affected rejected UIDs")
+reset();W.waits={took={[1]=true}};before=calls
+local nativeOK,nativeWhy=Factory.syncInventory(W,inv,954,955)
+assert(not nativeOK and nativeWhy=="pending" and calls==before)
+W.waits={took={}};onCall=function() W.waits.took[2]=true end
+nativeOK,nativeWhy=Factory.syncInventory(W,inv,954,955)
+assert(not nativeOK and nativeWhy=="pending" and inv:count(954)==199)
+W.waits=nil
+print("PASS server-full stack recovery and native pickup concurrency")
+
 reset();onCall=function() inv.counts[954]=198 end
 assert(Factory.syncInventory(W,inv,954,955) and inv:count(954)==198,
  "an inventory change during the RPC must not be overwritten by an older response")
