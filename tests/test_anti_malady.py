@@ -10,9 +10,11 @@ module = source.split("--// ===== 8a. MALADY AMAN =====", 1)[1].split("--// ====
 ui = source.split("-- ---- Tab Anti Malady ----", 1)[1].split("-- ---- Tab Surgery ----", 1)[0]
 suite = r'''
 local function setup()
-    local env = {clock=100, attrs={}, queue={}, sends=0, status="Success", cancelled=0, picker=false, receivers={}}
-    env.Hub={dead=false,unload={}}
+    local env = {clock=100, attrs={}, queue={}, sends=0, status="Success", cancelled=0,
+        picker=false, receivers={}, sendingReceivers={}}
+    env.Hub={dead=false,unload={},conns={}}
     function env.Hub.onUnload(fn) table.insert(env.Hub.unload,fn) end
+    function env.Hub.keep(connection) table.insert(env.Hub.conns,connection);return connection end
     env.Players={LocalPlayer={UserId=12,GetAttribute=function(_,key) return env.attrs[key] end}}
     env.Farm={running=false}; env.PNB={running=false}; env.Factory={running=false}; env.Surgery={running=false}
     env.Hub.ssp={running=false}
@@ -35,6 +37,7 @@ local function setup()
         for _,callback in pairs(table.clone(env.receivers)) do callback(message) end
     end
     function env.channel:SendAsync(text,metadata)
+        env.manualSend()
         env.sends+=1; env.lastText=text
         env.lastMetadata=metadata
         if env.hang then coroutine.yield() end
@@ -45,13 +48,19 @@ local function setup()
         return env.result
     end
     env.channels={FindFirstChild=function(_,name) return name=="TEST" and not env.noChannel and env.channel or nil end}
-    local signal={Connect=function(_,callback)
-        local connection={}
-        env.receivers[connection]=callback
-        function connection:Disconnect() env.receivers[self]=nil end
-        return connection
-    end}
-    local service={MessageReceived=signal,FindFirstChild=function(_,name) assert(name=="WorldChannels");return env.channels end}
+    local function signal(receivers)
+        return {Connect=function(_,callback)
+            local connection={}
+            receivers[connection]=callback
+            function connection:Disconnect() receivers[self]=nil end
+            return connection
+        end}
+    end
+    function env.manualSend()
+        for _,callback in pairs(env.sendingReceivers) do callback() end
+    end
+    local service={MessageReceived=signal(env.receivers),SendingMessage=signal(env.sendingReceivers),
+        FindFirstChild=function(_,name) assert(name=="WorldChannels");return env.channels end}
     env.game={GetService=function(_,name) assert(name=="TextChatService");return service end}
     local anti=make(env)
     env.anti=anti
@@ -92,12 +101,46 @@ check("each competing worker blocks preparation",function()
         assert(not e.start() and not e.anti.running and e.sends==0)
     end
 end)
-check("successful messages are serialized and respect the interval",function()
+check("successful messages are serialized and respect the randomized interval",function()
     local e=setup();assert(e.start());e.step();e.step();assert(#e.queue==1)
     e.flush();e.step();assert(e.sends==1 and e.anti.sent==1 and not e.anti.pending)
-    e.clock+=5;e.step();assert(#e.queue==0)
-    e.clock+=1;e.step();e.flush();e.step();assert(e.sends==2 and e.anti.sent==2)
+    local ready=e.anti.readyAt()
+    assert(ready>=101 and ready<=106)
+    e.clock=ready-0.01;e.step();assert(#e.queue==0)
+    e.clock=ready;e.step();e.flush();e.step();assert(e.sends==2 and e.anti.sent==2)
     assert(not e.lastText:find("Menyiapkan",1,true) and not e.lastText:find("%d"))
+end)
+check("random delay varies from one second to the selected maximum",function()
+    local e=setup();local seen={}
+    for i=1,200 do
+        local delay=e.anti.randomDelay();assert(delay>=1 and delay<=6 and delay%1==0);seen[delay]=true
+    end
+    assert(seen[1] and seen[3] and seen[5] and seen[6])
+    e.anti.interval=1;assert(e.anti.randomDelay()==1)
+end)
+check("four fast messages are followed by a rolling-window wait",function()
+    local e=setup();e.anti.interval=1;assert(e.start())
+    for i=1,4 do
+        e.clock=99+i;e.step();e.flush();e.step()
+    end
+    assert(e.sends==4 and #e.anti.recentChats==4 and e.anti.readyAt()==112)
+    e.clock=111.999;e.step();assert(#e.queue==0)
+    e.clock=112;e.step();e.flush();e.step();assert(e.sends==5 and e.anti.running)
+    assert(#e.anti.recentChats==4 and e.anti.readyAt()==113)
+end)
+check("manual chat shares the pacing budget before and during preparation",function()
+    local e=setup();e.anti.interval=1
+    for i=1,4 do e.clock=99+i;e.manualSend() end
+    assert(e.start());e.step();assert(#e.queue==0 and e.anti.readyAt()==112)
+    e.clock=105;e.manualSend();assert(e.anti.readyAt()==113)
+    e.clock=112;e.step();assert(#e.queue==0)
+    e.clock=113;e.step();e.flush();e.step();assert(e.sends==1)
+end)
+check("a slow acknowledgement does not add another full delay",function()
+    local e=setup();e.status="Sending";assert(e.start());e.step();e.flush()
+    e.clock=109;e.receive("Success");e.step()
+    assert(e.anti.nextSend==109 and not e.anti.pending)
+    e.step();e.flush();assert(e.sends==2)
 end)
 check("Sending waits for final confirmation without switching off or resending",function()
     local e=setup();e.status="Sending";assert(e.start());e.step();e.flush();e.step()
@@ -223,7 +266,8 @@ check("UI stays off on load and synchronizes after completion",function()
     assert(e.sends==0 and not e.anti.running)
     e.attrs={Malady="surgery",MaladyUntil=2000};controls.toggle.Value=true;controls.toggle.Callback(true)
     assert(controls.toggle.Value==false and e.sends==0)
-    controls.slider.Callback(1);assert(e.anti.interval==5)
+    assert(controls.slider.Title=="Jeda acak 1 sampai (detik)" and controls.slider.Value.Min==1)
+    controls.slider.Callback(1);assert(e.anti.interval==1)
     controls.slider.Callback(60);assert(e.anti.interval==30)
 end)
 print(string.format("PASS %d safe-malady scenarios",passed))

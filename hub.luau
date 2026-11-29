@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.161",
+	version = "0.4.162",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -8271,7 +8271,7 @@ end
 -- dapat dipertahankan selama farming tanpa mengurangi gem atau daya pukul.
 do
 	local Anti = { running = false, gen = 0, sent = 0, sequence = 0, interval = 6, nextSend = 0,
-		lastMessage = nil, status = "nonaktif", pending = nil, onStatus = nil }
+		lastDelay = nil, recentChats = {}, lastMessage = nil, status = "nonaktif", pending = nil, onStatus = nil }
 	Hub.malady = Anti
 	local names = { chat = "Grumbleteeth", surgery = "Broken Heart", punch = "Torn Punching Muscle",
 		gem = "Gem Cuts", jump = "Chicken Feet" }
@@ -8279,6 +8279,25 @@ do
 		"hujan", "ikan", "jalan", "jendela", "kapal", "kertas", "kopi", "kursi", "langit", "lampu",
 		"laut", "meja", "mobil", "pagi", "pohon", "pintu", "roda", "rumput", "sepatu", "senja",
 		"sungai", "tas", "teh", "tikar", "topi", "kaca", "pasir", "payung", "roti", "kunci" }
+	local chatService = game:GetService("TextChatService")
+	-- Catat kiriman manual juga agar auto chat ikut menunggu setelah pemain
+	-- mengetik cepat. Simpan empat waktu terakhir saja, tanpa menyimpan teks.
+	Hub.keep(chatService.SendingMessage:Connect(function()
+		if #Anti.recentChats == 4 then table.remove(Anti.recentChats, 1) end
+		table.insert(Anti.recentChats, os.clock())
+	end))
+
+	function Anti.randomDelay()
+		Anti.lastDelay = math.random(1, Anti.interval)
+		return Anti.lastDelay
+	end
+	function Anti.readyAt()
+		-- Batas ritme internal untuk meratakan burst; hasil server tetap
+		-- diperiksa karena batas chat dapat berbeda antar-client/sesi.
+		local ready = Anti.nextSend
+		if #Anti.recentChats == 4 then ready = math.max(ready, Anti.recentChats[1] + 12) end
+		return ready
+	end
 
 	function Anti.randomMessage()
 		local pool = table.clone(wordBank)
@@ -8405,10 +8424,11 @@ do
 				return
 			end
 			Anti.sent += 1
-			Anti.nextSend = os.clock() + Anti.interval
+			Anti.nextSend = math.max(os.clock(), pending.at + Anti.randomDelay())
 			Anti.say(string.format("Mencari Grumbleteeth: %d chat terkirim. Peluang acak setelah ambang chat game.", Anti.sent))
+			return
 		end
-		if os.clock() < Anti.nextSend then return end
+		if os.clock() < Anti.readyAt() then return end
 		local state = Bind.state()
 		local channel = Anti.channel()
 		if not state or state.active ~= true or state.dead or not channel then
@@ -8523,10 +8543,11 @@ do
 		end,
 	})
 	section:Slider({
-		Title = "Jeda chat (detik)",
-		Value = { Min = 5, Max = 30, Default = Anti.interval },
+		Title = "Jeda acak 1 sampai (detik)",
+		Desc = "Setiap kiriman memilih jeda baru. Ritme dibatasi 4 kiriman per 12 detik, termasuk chat manual. Jika game membatasi, tunggu lalu lanjut otomatis.",
+		Value = { Min = 1, Max = 30, Default = Anti.interval },
 		Step = 1,
-		Callback = function(value) Anti.interval = math.clamp(math.floor(value), 5, 30) end,
+		Callback = function(value) Anti.interval = math.clamp(math.floor(value), 1, 30) end,
 	})
 	section:Button({
 		Title = "Cek malady sekarang",
