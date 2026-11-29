@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.162",
+	version = "0.4.163",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -3093,6 +3093,41 @@ function Factory.stop(reason)
 	end
 end
 
+function Factory.maladyReason()
+	local player = Players.LocalPlayer
+	if not player then return nil end
+	local key = player:GetAttribute("Malady")
+	local name = key == "gem" and "Gem Cuts" or key == "punch" and "Torn Punching Muscle" or nil
+	if not name then return nil end
+	local expires = tonumber(player:GetAttribute("MaladyUntil")) or 0
+	if expires <= os.time() then return nil end
+	return "Auto Factory berhenti karena " .. name
+end
+
+function Factory.checkMalady()
+	local reason = Factory.maladyReason()
+	if not reason then return false end
+	-- Hapus juga checkpoint saat factory sedang menunggu di lobby supaya
+	-- pemulihan world tidak menyalakannya lagi setelah penghentian ini.
+	local saved = Hub.recovery.read()
+	if saved and saved.mode ~= "dirt" then Hub.recovery.write({}) end
+	if Factory.running then
+		Factory.stop(reason)
+	else
+		setFactoryStatus(reason)
+	end
+	return true
+end
+
+do
+	local player = Players.LocalPlayer
+	if player then
+		for _, attribute in ipairs({ "Malady", "MaladyUntil" }) do
+			Hub.keep(player:GetAttributeChangedSignal(attribute):Connect(Factory.checkMalady))
+		end
+	end
+end
+
 function Factory.seedOptions(loading)
 	Bind.resolve(true)
 	local inv = Bind.inv
@@ -3143,7 +3178,8 @@ end
 local function factoryAlive(gen)
 	-- Reload hub harus menghentikan loop run lama; tanpa cek ini dua instance
 	-- bisa berebut menggerakkan karakter (run lama tetap jalan tanpa UI).
-	return Factory.running and Factory.gen == gen and _G.__HumanHub == Hub
+	if not Factory.running or Factory.gen ~= gen or _G.__HumanHub ~= Hub then return false end
+	return not Factory.checkMalady()
 end
 
 --// ===== 5. PATHFINDER TILE (JALAN / LOMPAT / JATUH) =====
@@ -5890,6 +5926,7 @@ local function factoryCycleStep(W, inv, state, seedId, blocked, gen)
 end
 
 local function startFactory(resume)
+	if Factory.checkMalady() then return false end
 	if Hub.malady and Hub.malady.running then setFactoryStatus("tunggu pencarian malady aman selesai"); return false end
 	if Hub.ssp and Hub.ssp.running then setFactoryStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return false end
 	if Hub.surgery and Hub.surgery.running then
@@ -8874,7 +8911,7 @@ plantToggle = factorySec:Toggle({
 })
 cycleToggle = factorySec:Toggle({
 	Title = "Auto Factory",
-	Desc = "Urutan: harvest, PNB sampai blok habis, lalu plant. Jika tile tanam penuh, simpan seed ke Display Box di world ini.",
+	Desc = "Urutan: harvest, PNB sampai blok habis, lalu plant. Jika tile tanam penuh, simpan seed ke Display Box di world ini. Berhenti otomatis saat Gem Cuts atau Torn Punching Muscle aktif.",
 	Value = false,
 	Callback = function(on)
 		if not Factory.syncingUI then
@@ -10072,6 +10109,7 @@ Hub.keep(RunService.Heartbeat:Connect(function()
 	local now = os.clock()
 	if now < nextStateCheck then return end
 	nextStateCheck = now + 0.25
+	if Factory.running and Factory.checkMalady() then return end
 	local s = Bind.state()
 	if not s then
 		if Farm.running then
