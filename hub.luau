@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.167",
+	version = "0.4.168",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -2926,6 +2926,18 @@ local function startPNB()
 		return
 	end
 	local itemDef = selectedItemDefinition(itemId)
+	local remoteId, magplant
+	local player = Players.LocalPlayer
+	if type(itemDef) == "table" and itemDef.magRemote then
+		remoteId = itemId
+		magplant = W.magplantUI
+		itemId = player and tonumber(player:GetAttribute("MagRemoteItem"))
+		if not itemId or type(magplant) ~= "table" or type(magplant.build) ~= "function" then
+			setPNBStatus("gagal: MAGPLANT Remote belum terhubung ke blok di world ini")
+			return
+		end
+		itemDef = selectedItemDefinition(itemId)
+	end
 	if type(itemDef) == "table" and itemDef.kind == "seed" then
 		setPNBStatus("gagal: yang dipilih adalah seed; pilih item bloknya (mis. Pepper Tree, bukan Pepper Tree Seed)")
 		return
@@ -2936,9 +2948,9 @@ local function startPNB()
 	end
 	local layer = itemDef.background == true and "bg" or "fg"
 	local atSelf = layer == "bg" or itemDef.solid == false
-	local countOK, count = pcall(inv.count, inv, itemId)
+	local countOK, count = pcall(inv.count, inv, remoteId or itemId)
 	if not countOK or (tonumber(count) or 0) < 1 then
-		setPNBStatus("gagal: stok blok yang dipilih habis")
+		setPNBStatus(remoteId and "gagal: MAGPLANT Remote tidak tersedia" or "gagal: stok blok yang dipilih habis")
 		return
 	end
 	local x, y = findPNBTarget(W, state, layer, atSelf)
@@ -2978,7 +2990,7 @@ local function startPNB()
 		local ok, err = pcall(function()
 			while PNB.running and PNB.gen == gen do
 				local s = Bind.state()
-				if not s or W.name ~= worldName or math.abs(s.x - startX) > 0.8 or math.abs(s.y - startY) > 0.8 then
+				if not s or Bind.W ~= W or W.name ~= worldName or math.abs(s.x - startX) > 0.8 or math.abs(s.y - startY) > 0.8 then
 					PNB.stop("berhenti: posisi pemain atau world berubah")
 					break
 				end
@@ -2993,22 +3005,52 @@ local function startPNB()
 					s = Bind.state() or s
 				end
 				collectNearby(W, inv, s)
-				local hasOK, has = pcall(inv.count, inv, itemId)
+				if not PNB.running or PNB.gen ~= gen then break end
+				local hasOK, has = pcall(inv.count, inv, remoteId or itemId)
 				if not hasOK or (tonumber(has) or 0) < 1 then
-					PNB.stop("berhenti: stok blok habis")
+					PNB.stop(remoteId and "berhenti: MAGPLANT Remote tidak tersedia" or "berhenti: stok blok habis")
 					break
 				end
-				local selectedOK = pcall(inv.select, inv, itemId)
+				local selectedOK = pcall(inv.select, inv, remoteId or itemId)
 				if not selectedOK then
 					PNB.stop("berhenti: tidak bisa memilih blok")
 					break
 				end
-				local placeOK = pcall(Bind.setTile, layer, x, y, itemId, false, false)
+				local placeOK
+				if remoteId then
+					if player:GetAttribute("MagRemoteItem") ~= itemId or W.magplantUI ~= magplant then
+						PNB.stop("berhenti: isi atau sambungan MAGPLANT Remote berubah")
+						break
+					end
+					local grid = W[layer]
+					local context = Bind.context
+					if context and context.inReach and not context.inReach(x, y) then
+						PNB.stop("berhenti: tile MAGPLANT di luar jangkauan")
+						break
+					end
+					placeOK = pcall(magplant.build, x, y)
+					local deadline = os.clock() + 3
+					while placeOK and PNB.running and PNB.gen == gen and Bind.W == W and W.name == worldName
+						and W[layer] == grid and pnbTileId(W, layer, x, y) == 0 and os.clock() < deadline do
+						task.wait(0.05)
+					end
+					if not PNB.running or PNB.gen ~= gen then break end
+					if Bind.W ~= W or W.name ~= worldName or W[layer] ~= grid then
+						PNB.stop("berhenti: world berubah saat menunggu MAGPLANT")
+						break
+					end
+					if not placeOK or pnbTileId(W, layer, x, y) ~= itemId then
+						PNB.stop("berhenti: MAGPLANT tidak memasang blok; cek stok dan akses tile")
+						break
+					end
+				else
+					placeOK = pcall(Bind.setTile, layer, x, y, itemId, false, false)
+				end
 				if not placeOK or pnbTileId(W, layer, x, y) ~= itemId then
 					PNB.stop("berhenti: blok tidak bisa dipasang di tile target")
 					break
 				end
-				pcall(inv.remove, inv, itemId, 1)
+				if not remoteId then pcall(inv.remove, inv, itemId, 1) end
 				W.punchReady = os.clock() + 0.15
 				task.wait(rnd(0.13, 0.21))
 
@@ -8732,7 +8774,7 @@ local pnbToggle
 
 pnbSec:Paragraph({
 	Title = "Cara pakai",
-	Desc = "Pilih item farmable di hotbar, lalu nyalakan PNB. Background dan item non-solid seperti Pepper Tree dipasang pada tile pemain; blok solid dipasang di depan.",
+	Desc = "Pilih blok farmable atau MAGPLANT Remote yang terhubung ke blok farmable, lalu nyalakan PNB. Background dan blok non-solid dipasang di tile pemain. Blok solid dipasang di depan.",
 })
 
 pnbToggle = pnbSec:Toggle({
