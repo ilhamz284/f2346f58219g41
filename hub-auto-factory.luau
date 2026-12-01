@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.168",
+	version = "0.4.169",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -368,8 +368,8 @@ return guard
 		local ok, value = pcall(function() return http:JSONDecode(readfile(file)) end)
 		if not ok or type(value) ~= "table" or type(value.world) ~= "string"
 			or not value.world:match("^[A-Z0-9]+$") or #value.world > 24
-			or (value.mode ~= nil and value.mode ~= "factory" and value.mode ~= "dirt")
-			or (value.mode ~= "dirt" and (type(value.seedId) ~= "number" or value.seedId < 1
+			or (value.mode ~= nil and value.mode ~= "factory" and value.mode ~= "dirt" and value.mode ~= "materials")
+			or (value.mode ~= "dirt" and value.mode ~= "materials" and (type(value.seedId) ~= "number" or value.seedId < 1
 				or value.seedId % 1 ~= 0 or not phases[value.phase]))
 			or (value.rejoinAt ~= nil and (type(value.rejoinAt) ~= "number" or value.rejoinAt ~= value.rejoinAt))
 			or (value.guardRetryAt ~= nil and type(value.guardRetryAt) ~= "number")
@@ -2143,6 +2143,7 @@ local function descendTo(fromFloorY, toFloorY, corner, gen)
 end
 
 local function startFarm()
+	if Hub.materials and Hub.materials.running then setStatus("matikan Auto Bahan Toko terlebih dahulu"); return end
 	if Hub.malady and Hub.malady.running then setStatus("tunggu pencarian malady aman selesai"); return end
 	if Hub.ssp and Hub.ssp.running then setStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return end
 	if Hub.surgery and Hub.surgery.running then
@@ -2565,7 +2566,7 @@ end
 -- diambil penuh tidak dicoba ulang hanya karena sprite/cache belum hilang.
 -- expectedId saat harvest: blok pasangan seed yang ditunggu bila seed/gem
 -- sudah muncul lebih dulu; jeda request collect 80 ms khusus kunjungan ini.
-local function collectDropsAtTile(W, inv, x, y, alive, quick, expectedId, expectedBefore)
+local function collectDropsAtTile(W, inv, x, y, alive, quick, expectedId, expectedBefore, allowedIds)
 	if type(W.dropList) ~= "function" or type(W.takeDrop) ~= "function"
 		or type(inv.room) ~= "function" or type(inv.add) ~= "function" then
 		return 0, nil
@@ -2595,6 +2596,7 @@ local function collectDropsAtTile(W, inv, x, y, alive, quick, expectedId, expect
 		for _, drop in ipairs(drops) do
 			if type(drop) == "table" and type(drop.uid) == "number"
 				and drop.id ~= 112 and not drop.display and not drop.pending
+				and (not allowedIds or allowedIds[drop.id])
 				and not collectedUIDs[drop.uid]
 				and (attempts[drop.uid] or 0) < 3
 				and type(drop.id) == "number" and type(drop.n) == "number"
@@ -2887,6 +2889,7 @@ end
 local dropSweepTile
 
 local function startPNB()
+	if Hub.materials and Hub.materials.running then setPNBStatus("matikan Auto Bahan Toko terlebih dahulu"); return end
 	if Hub.malady and Hub.malady.running then setPNBStatus("tunggu pencarian malady aman selesai"); return end
 	if Hub.ssp and Hub.ssp.running then setPNBStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return end
 	if Hub.surgery and Hub.surgery.running then
@@ -3163,7 +3166,7 @@ function Factory.checkMalady()
 	-- Hapus juga checkpoint saat factory sedang menunggu di lobby supaya
 	-- pemulihan world tidak menyalakannya lagi setelah penghentian ini.
 	local saved = Hub.recovery.read()
-	if saved and saved.mode ~= "dirt" then Hub.recovery.write({}) end
+	if saved and (saved.mode == nil or saved.mode == "factory") then Hub.recovery.write({}) end
 	if Factory.running then
 		Factory.stop(reason)
 	else
@@ -4175,14 +4178,15 @@ function Clear.layer(W, x, y)
 	return bg ~= 0 and not Dig.isProtected(bg, x, y) and "bg" or nil
 end
 
-function Clear.target(W, state, blocked, canAct)
+function Clear.target(W, state, blocked, canAct, layerAt)
+	layerAt = layerAt or Clear.layer
 	local distances = Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
 	local best, remaining, retryAt = nil, 0, nil
 	local now = os.clock()
 	local width, height = tonumber(W.w) or 100, tonumber(W.h) or 60
 	for y = 0, height - 1 do
 		for x = 0, width - 1 do
-			if Clear.layer(W, x, y) then
+			if layerAt(W, x, y) then
 				remaining += 1
 				if distances and (not best or y <= best.y) then
 					for standY = math.max(0, y - 2), math.min(height - 2, y + 2) do
@@ -4210,10 +4214,11 @@ function Clear.target(W, state, blocked, canAct)
 	return best, remaining, retryAt
 end
 
-function Clear.work(W, target, canAct)
+function Clear.work(W, target, canAct, layerAt)
+	layerAt = layerAt or Clear.layer
 	for _ = 1, 24 do
 		if not canAct() then return false, "stopped" end
-		if not Clear.layer(W, target.x, target.y) then return true end
+		if not layerAt(W, target.x, target.y) then return true end
 		local state = Bind.state()
 		if not state or not state.grounded then return false, "position" end
 		local dx = target.x + 0.5 - state.x
@@ -4236,10 +4241,11 @@ function Clear.work(W, target, canAct)
 		if fg ~= 0 and afterFg == 0 then Clear.cleared += 1 end
 		if bg ~= 0 and afterBg == 0 then Clear.cleared += 1 end
 	end
-	return Clear.layer(W, target.x, target.y) == nil, "hit"
+	return layerAt(W, target.x, target.y) == nil, "hit"
 end
 
 local function startClearWorld()
+	if Hub.materials and Hub.materials.running then return false, "Matikan Auto Bahan Toko terlebih dahulu." end
 	if Hub.malady and Hub.malady.running then return false, "Tunggu pencarian malady aman selesai." end
 	if Hub.ssp and Hub.ssp.running then return false, "Matikan Auto Open SSP terlebih dahulu." end
 	if Hub.surgery and Hub.surgery.running then return false, "Matikan Auto Surgery terlebih dahulu." end
@@ -4421,14 +4427,14 @@ local function factoryEnsureTreeMap(W)
 	return Factory.treeMap
 end
 
-local function factoryTreeRipe(W, x, y, seedId)
+local function factoryTreeRipe(W, x, y, seedId, grow)
 	if tileId(x, y) ~= seedId then
 		return false
 	end
 	local treeMap = factoryEnsureTreeMap(W)
 	local tree = treeMap and treeMap[y * W.w + x]
 	return type(tree) == "table" and type(tree.p) == "number"
-		and tree.p + (Factory.seedGrow or 0) <= workspace:GetServerTimeNow()
+		and tree.p + (grow or Factory.seedGrow or 0) <= workspace:GetServerTimeNow()
 end
 
 -- Jumlah pohon yang masih tumbuh dan sisa waktu pohon terdekat. Status "diam"
@@ -5998,6 +6004,7 @@ local function factoryCycleStep(W, inv, state, seedId, blocked, gen)
 end
 
 local function startFactory(resume)
+	if Hub.materials and Hub.materials.running then setFactoryStatus("matikan Auto Bahan Toko terlebih dahulu"); return false end
 	if Factory.checkMalady() then return false end
 	if Hub.malady and Hub.malady.running then setFactoryStatus("tunggu pencarian malady aman selesai"); return false end
 	if Hub.ssp and Hub.ssp.running then setFactoryStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return false end
@@ -6690,6 +6697,7 @@ do
 		return math.max(responsePoll, actionInterval - (os.clock() - sentAt))
 	end
 	function Surgery.start()
+		if Hub.materials and Hub.materials.running then Surgery.say("matikan Auto Bahan Toko terlebih dahulu"); return false end
 		if Hub.ssp and Hub.ssp.running then Surgery.say("matikan Auto Open SSP terlebih dahulu"); return false end
 		if Surgery.running then return true end
 		if Surgery.pending then Surgery.say("request sebelumnya masih menunggu jawaban server"); return false end
@@ -7273,6 +7281,7 @@ do
 	end
 
 	function SSP.start()
+		if Hub.materials and Hub.materials.running then SSP.say("matikan Auto Bahan Toko terlebih dahulu"); return false end
 		if Hub.malady and Hub.malady.running then SSP.say("tunggu pencarian malady aman selesai"); return false end
 		if SSP.running then return true end
 		if SSP.pending then SSP.say("tunggu request server sebelumnya selesai"); return false end
@@ -7344,6 +7353,7 @@ do
 	function Stock.busy()
 		local saved = Hub.recovery.read()
 		return Farm.running or PNB.running or Factory.running or Surgery.running
+			or (Hub.materials and Hub.materials.running)
 			or (Hub.ssp and Hub.ssp.running) or (saved and saved.world)
 	end
 	function Stock.target(job)
@@ -9456,6 +9466,7 @@ farmSec:Button({
 		Surgery.stop("dihentikan manual")
 		Hub.ssp.stop("dihentikan manual")
 		if Hub.malady then Hub.malady.stop("dihentikan manual") end
+		if Hub.materials and Hub.materials.running then Hub.materials.stop("dihentikan manual") end
 		if farmToggle and farmToggle.Set then
 			pcall(farmToggle.Set, farmToggle, false, false)
 		end
@@ -9817,6 +9828,368 @@ task.spawn(function()
 		Guard.tick()
 	end
 end)
+
+-- ---- Auto Bahan Toko ----
+do
+	local Materials = {running = false, gen = 0, sourceText = ""}
+	Hub.materials = Materials
+	local ids = {5, 2, 14, 10}
+	local wanted = {[5] = true, [2] = true, [14] = true, [10] = true}
+	local sourceBlocks = {[4] = 5, [5] = 5, [2] = 2, [14] = 14, [10] = 10}
+	local section = farmTab:Section({Title = "Auto Bahan Toko", Opened = false})
+	local status = section:Paragraph({Title = "Status bahan toko", Desc = "Tandai titik drop di world gudang, lalu isi daftar world sumber."})
+	local toggle
+	local syncing = false
+
+	function Materials.say(message)
+		status:SetDesc(message)
+	end
+
+	function Materials.stop(message)
+		Materials.running = false
+		Materials.gen += 1
+		Move.stop()
+		local saved = Hub.recovery.read()
+		if saved and saved.mode == "materials" then Hub.recovery.write({}) end
+		if toggle and toggle.Value then
+			syncing = true
+			pcall(toggle.Set, toggle, false, false)
+			syncing = false
+		end
+		Materials.say(message or "Auto Bahan Toko dihentikan")
+	end
+
+	local function validName(name)
+		return type(name) == "string" and #name <= 24 and name:match("^[A-Z0-9]+$") ~= nil
+	end
+
+	local function busy()
+		return Farm.running or PNB.running or Factory.running or Surgery.running
+			or Hub.ssp.running or (Hub.malady and Hub.malady.running)
+			or (Hub.vendStock and Hub.vendStock.pending)
+			or (Hub.vendPrice and Hub.vendPrice.pending)
+			or (Hub.vendBuy and Hub.vendBuy.pending)
+			or (Hub.vendCollect and Hub.vendCollect.pending)
+	end
+
+	local function access(W)
+		local player = Players.LocalPlayer
+		return W and player and worldAuthority(W, player.UserId)
+	end
+
+	local function inventory(W, alive)
+		local reply
+		task.spawn(function()
+			reply = table.pack(pcall(W.call, "GetInventory"))
+		end)
+		local deadline = os.clock() + 12
+		while alive() and not reply and os.clock() < deadline do task.wait(0.1) end
+		if not alive() or not reply or not reply[1] or type(reply[2]) ~= "table"
+			or type(reply[2].slots) ~= "table" then error("inventory server tidak siap", 0) end
+		local counts = {}
+		for _, slot in pairs(reply[2].slots) do
+			if type(slot) ~= "table" then error("data inventory server tidak valid", 0) end
+			if wanted[slot[1]] then
+				local amount = slot[2]
+				if type(amount) ~= "number" or amount < 1 or amount > 200 or amount % 1 ~= 0 or counts[slot[1]] then
+					error("jumlah bahan dalam inventory server tidak valid", 0)
+				end
+				counts[slot[1]] = amount
+			end
+		end
+		return counts
+	end
+
+	local function checkpoint(job)
+		job.expires, job.attempts = os.time() + 600, 0
+		if not Hub.recovery.write(job) then error("checkpoint bahan toko gagal disimpan", 0) end
+	end
+
+	local function travel(job, world, alive)
+		if not alive() then return end
+		local context = Bind.context
+		local ok, err
+		if not context or type(context.exitWorld) ~= "function" then error("fungsi keluar world belum siap", 0) end
+		job.world = world
+		checkpoint(job)
+		Hub.recovery.arm()
+		if not Hub.recovery.queued then error("executor belum bisa melanjutkan setelah pindah world", 0) end
+		Materials.say("Pindah ke " .. world)
+		Move.release()
+		ok, err = pcall(context.exitWorld)
+		if not ok then error("gagal keluar world: " .. tostring(err), 0) end
+		local deadline = os.clock() + 25
+		while alive() and os.clock() < deadline do task.wait(0.25) end
+		if alive() then error("world belum berpindah; hasil tetap di backpack", 0) end
+	end
+
+	local function carried(job, counts)
+		for _, id in ipairs(ids) do
+			if (counts[id] or 0) > job.baseline[tostring(id)] then return true end
+		end
+		return false
+	end
+
+	local function gather(job, W, inv, alive)
+		local blocked = {}
+		local attemptedDrops = {}
+		local lastGrounded, nextSave = os.clock(), os.clock() + 30
+		local lavaSeed = selectedItemDefinition(5)
+		local grow = lavaSeed and tonumber(lavaSeed.grow)
+		local function targetLayer(world, x, y)
+			if not world.areas or type(world.areas.mayBuild) ~= "function"
+				or not world.areas.mayBuild(world.lock, x, y) then return nil end
+			local layer = Clear.layer(world, x, y)
+			local row = layer and world[layer] and world[layer][y]
+			local target = row and sourceBlocks[row[x]]
+			if not target or inv:room(target) < 1 then return nil end
+			if row[x] == 5 and (not grow or not factoryTreeRipe(world, x, y, 5, grow)) then return nil end
+			return layer
+		end
+		local function groundDrop(state)
+			local best, bestCost
+			local distances = Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
+			if not distances or not alive() then return nil end
+			for _, id in ipairs(ids) do
+				if inv:room(id) < 1 then continue end
+				for _, drop in ipairs(factoryBaseDrops(W, id, true)) do
+					local x, y = math.floor(drop.x), math.floor(drop.y)
+					local cost = distances[keyOf(x, y)]
+					if cost and not attemptedDrops[drop.uid] and Path.standable(x, y)
+						and (not bestCost or cost < bestCost) then
+						best, bestCost = drop, cost
+					end
+				end
+			end
+			return best
+		end
+		Path.clearEdges()
+		while alive() do
+			local now = os.clock()
+			if now >= nextSave then checkpoint(job); nextSave = now + 30 end
+			local needsUnload = false
+			for _, id in ipairs(ids) do
+				if inv:count(id) > job.baseline[tostring(id)] and inv:room(id) <= 0 then needsUnload = true end
+			end
+			if needsUnload then return false end
+			local state = Bind.state()
+			if state and state.grounded then
+				lastGrounded = now
+				local target = Clear.target(W, state, blocked, alive, targetLayer)
+				if not alive() then return false end
+				if not target then
+					local drop = groundDrop(state)
+					if not drop then return true end
+					attemptedDrops[drop.uid] = true
+					local x, y = math.floor(drop.x), math.floor(drop.y)
+					if Path.moveTo(x, y, alive) and alive() then
+						collectDropsAtTile(W, inv, x, y, alive, false, nil, nil, wanted)
+					end
+					continue
+				end
+				local layer = targetLayer(W, target.x, target.y)
+				if layer and Path.moveTo(target.standX, target.standY, alive) and alive() then
+					local item = W[layer][target.y][target.x]
+					local expected = sourceBlocks[item]
+					local before = expected and inv:count(expected)
+					Move.release()
+					local function originalLayer(world, x, y)
+						local current = targetLayer(world, x, y)
+						if current == layer and world[layer][y][x] == item then return layer end
+						return nil
+					end
+					if expected and Clear.work(W, target, alive, originalLayer) and alive() then
+						collectDropsAtTile(W, inv, target.x, target.y, alive, true, expected, before, wanted)
+					else
+						blocked[keyOf(target.x, target.y)] = math.huge
+					end
+				else
+					blocked[keyOf(target.x, target.y)] = math.huge
+				end
+			elseif now - lastGrounded > 15 then
+				error("karakter tidak bisa mendarat di world sumber", 0)
+			end
+			task.wait(0.1)
+		end
+		return false
+	end
+
+	local function unload(job, W, inv, alive)
+		local point = job.warehouse
+		local context = Bind.context
+		local ctrl = context and context.invUI
+		if not access(W) or not ctrl or type(ctrl.canDrop) ~= "function" or type(ctrl.onDrop) ~= "function"
+			or type(W.displayHere) ~= "function" then error("akses atau kontrol drop gudang belum siap", 0) end
+		if not Path.moveTo(point.x, point.y, alive) or not centerOnTile(point.x, 2, alive) then
+			error("titik drop gudang tidak terjangkau", 0)
+		end
+		Move.release()
+		local counts = inventory(W, alive)
+		for _, id in ipairs(ids) do
+			local before = counts[id] or 0
+			local amount = before - job.baseline[tostring(id)]
+			if amount <= 0 then continue end
+			local delay = (tonumber(W.DROP_COOLDOWN) or 1) + 0.15 - (os.clock() - (W.lastDropAt or 0))
+			if delay > 0 then task.wait(delay) end
+			local state = Bind.state()
+			if not alive() or not state or not state.grounded or standingFloor(state) ~= point.y + 1
+				or math.abs(state.x - point.x - 0.5) > 0.25 or not ctrl.canDrop() then
+				error("posisi drop berubah atau lokasi tidak mengizinkan drop", 0)
+			end
+			context.facing = point.facing
+			for _, offset in ipairs({0.7, 0.75, 0.8}) do
+				if W.displayHere(context.px + point.facing * offset) then
+					error("titik drop menghadap Display Box; tandai lantai kosong", 0)
+				end
+			end
+			if inv:count(id) ~= before then error("jumlah lokal berbeda dari server; hasil tetap di backpack", 0) end
+			ctrl.onDrop(id, amount)
+			local confirmed = false
+			for _ = 1, 4 do
+				task.wait(0.3)
+				counts = inventory(W, alive)
+				if (counts[id] or 0) == before - amount then confirmed = true; break end
+			end
+			if not confirmed then error("drop tidak terkonfirmasi server; periksa gudang dan backpack", 0) end
+			job.delivered = (job.delivered or 0) + amount
+			checkpoint(job)
+		end
+	end
+
+	function Materials.resume(job, starting)
+		if Materials.running then return end
+		Materials.running = true
+		Materials.gen += 1
+		local gen = Materials.gen
+		if toggle and not toggle.Value then
+			syncing = true
+			pcall(toggle.Set, toggle, true, false)
+			syncing = false
+		end
+		local function running() return not Hub.dead and Materials.running and Materials.gen == gen end
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local point = job.warehouse
+				if type(point) ~= "table" or not validName(point.name) or type(point.x) ~= "number"
+					or type(point.y) ~= "number" or point.x % 1 ~= 0 or point.y % 1 ~= 0
+					or (point.facing ~= -1 and point.facing ~= 1) or type(job.sources) ~= "table"
+					or type(job.index) ~= "number" or job.index < 1 or job.index % 1 ~= 0
+					or (not starting and type(job.baseline) ~= "table") then error("checkpoint bahan toko tidak valid", 0) end
+				for _, name in ipairs(job.sources) do
+					if not validName(name) or name == point.name then error("daftar world sumber tidak valid", 0) end
+				end
+				local deadline, W = os.clock() + 120, nil
+				while running() and not W and os.clock() < deadline do
+					if Bind.resolve(true) and not worldPickerVisible() then
+						local current, state = Bind.W, Bind.state()
+						if current and current.name == job.world and state and state.active and state.grounded and not state.dead then W = current end
+					end
+					if not W then task.wait(0.5) end
+				end
+				if not running() then return end
+				if not W then error("world " .. job.world .. " tidak siap", 0) end
+				local grid, inv = W.fg, Bind.inv
+				local function alive()
+					local state = Bind.state()
+					return running() and Bind.W == W and W.name == job.world and W.fg == grid
+						and Bind.inv == inv and not worldPickerVisible() and state and state.active and not state.dead
+				end
+				local boot = getgenv and getgenv().__HumanHubPreloadGuard
+				if boot then pcall(boot.restore) end
+				if busy() then error("fitur farm, vend atau surgery lain masih aktif", 0) end
+				if starting then
+					local before = inventory(W, alive)
+					job.baseline = {}
+					local room = false
+					for _, id in ipairs(ids) do
+						job.baseline[tostring(id)] = before[id] or 0
+						room = room or inv:room(id) > 0
+					end
+					if not room then error("sediakan ruang backpack untuk bahan toko sebelum mulai", 0) end
+				end
+				for _, id in ipairs(ids) do
+					local n = job.baseline[tostring(id)]
+					if type(n) ~= "number" or n < 0 or n > 200 or n % 1 ~= 0 then error("stok awal tidak valid", 0) end
+				end
+				Materials.warehouse = point
+				if job.delivering then
+					if W.name ~= point.name then error("world tujuan tidak cocok", 0) end
+					Materials.say("Menurunkan bahan di " .. point.name)
+					unload(job, W, inv, alive)
+					if not alive() then return end
+					job.delivering = false
+				elseif W.name == job.sources[job.index] then
+					if access(W) then
+						Materials.say("Mengambil bahan di " .. W.name)
+						if gather(job, W, inv, alive) then job.index += 1 end
+					else
+						job.skipped = (job.skipped or 0) + 1
+						job.index += 1
+					end
+					if not alive() then return end
+					local counts = inventory(W, alive)
+					if carried(job, counts) then
+						job.delivering = true
+						travel(job, point.name, running)
+						return
+					end
+				end
+				if job.sources[job.index] then travel(job, job.sources[job.index], running); return end
+				Materials.stop(string.format("Selesai. %d barang terkirim, %d world dilewati karena akses.", job.delivered or 0, job.skipped or 0))
+			end)
+			if running() then Materials.stop(ok and "Auto Bahan Toko berhenti karena kondisi world berubah" or tostring(err)) end
+		end)
+	end
+
+	function Materials.start()
+		if Materials.running then return end
+		if busy() or Hub.recovery.read() then return Materials.say("Matikan fitur lain yang sedang bekerja sebelum mulai.") end
+		local point = Materials.warehouse
+		if not point or not Bind.resolve(true) or Bind.W.name ~= point.name or not access(Bind.W) then
+			return Materials.say("Mulai dari world gudang yang sudah ditandai dan bisa kamu kelola.")
+		end
+		local sources, seen = {}, {[point.name] = true}
+		for world in Materials.sourceText:upper():gmatch("[^,%s]+") do
+			if not validName(world) then return Materials.say("Nama world tidak valid: " .. world) end
+			if not seen[world] then seen[world] = true; sources[#sources + 1] = world end
+		end
+		if #sources == 0 then return Materials.say("Isi minimal satu world sumber selain gudang.") end
+		if type(queue_on_teleport or queueonteleport or queue_on_tp) ~= "function" then
+			return Materials.say("Executor belum mendukung lanjut setelah pindah world.")
+		end
+		Materials.resume({mode = "materials", world = point.name, warehouse = point,
+			sources = sources, index = 1}, true)
+	end
+
+	section:Input({Title = "World sumber", Value = "", Placeholder = "SUMBER1, SUMBER2", Callback = function(value)
+		Materials.sourceText = tostring(value or "")
+	end})
+	section:Button({Title = "Tandai titik drop di sini", Callback = function()
+		if Materials.running then return end
+		Bind.resolve(true)
+		local W, state = Bind.W, Bind.state()
+		if not access(W) or not validName(W.name) or not state or not state.grounded or not state.active then
+			return Materials.say("Berdiri di titik drop dalam world yang kamu kelola.")
+		end
+		Materials.warehouse = {name = W.name, x = math.floor(state.x), y = standingFloor(state) - 1, facing = state.facing == -1 and -1 or 1}
+		Materials.say("Titik drop ditandai di " .. W.name)
+	end})
+	toggle = section:Toggle({Title = "Auto Bahan Toko", Value = false,
+		Desc = "Cari Lava Seed, Dirt, Cave Background, dan Rock di daftar world sumber. Kirim hasil ke titik drop yang ditandai.",
+		Callback = function(on)
+			if syncing then return end
+			if on then
+				Materials.start()
+				if not Materials.running then
+					syncing = true
+					pcall(toggle.Set, toggle, false, false)
+					syncing = false
+				end
+			else
+				Materials.stop()
+			end
+		end})
+end
 
 -- ---- Tab Vend ----
 do
@@ -10239,6 +10612,10 @@ end)
 function Hub.recovery.resume()
 	if Hub.recovery.resumeRunning then return end
 	local saved = Hub.recovery.read()
+	if saved and saved.mode == "materials" and Hub.materials then
+		Hub.materials.resume(saved)
+		return
+	end
 	if saved then
 		Hub.recovery.resumeRunning = true
 		task.spawn(function()
