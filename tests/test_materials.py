@@ -25,7 +25,7 @@ local function make(name, owner, initial, fg, bg)
     local inv = {}
     function inv:count(id) return initial[id] or 0 end
     function inv:room(id) return 200 - self:count(id) end
-    local W = {name = name, lock = {owner = owner}, fg = {[2] = fg}, bg = {[2] = bg},
+    local W = {name = name, lock = owner and {owner = owner} or nil, fg = {[2] = fg}, bg = {[2] = bg},
         areas = {mayBuild = function(_, x) return x ~= 5 end}, displayHere = function() return false end}
     function W.call(action)
         assert(action == "GetInventory")
@@ -46,7 +46,7 @@ local function make(name, owner, initial, fg, bg)
     local Bind = {W = W, inv = inv, context = context, resolve = function() return true end,
         state = function() return state end}
     local function worldPickerVisible() return false end
-    local function worldAuthority(world, userId) return world.lock.owner == userId end
+    local function worldAuthority(world, userId) return world.lock and world.lock.owner == userId end
     local function standingFloor(s) return math.floor(s.y) + 1 end
     local function centerOnTile() return true end
     local function selectedItemDefinition() return {grow = 60} end
@@ -127,11 +127,20 @@ print("PASS multi-world checkpoints, material IDs, protected tiles, denied drops
 local nearlyFull = {[2]=199}
 local first = make("GUDANG",123,nearlyFull,grid(),grid())
 first.controls.mark(); first.controls.input("SUMBER1"); first.controls.toggle(true)
-local second = make("SUMBER1",123,nearlyFull,{[0]=2,2,0,0,0,0,0},grid())
+local second = make("SUMBER1",nil,nearlyFull,{[0]=2,2,0,0,0,2,0},grid())
 second.materials.resume(first.saved())
 trip = second.saved()
 assert(trip.delivering and trip.index==1 and nearlyFull[2]==200 and second.fg[1]==2)
-print("PASS a full stack returns to the warehouse and keeps the current source in the queue")
+print("PASS an unlocked world is accepted, and a full stack keeps that source in the queue")
+
+local unlocked = make("SUMBER1",nil,{[2]=0},{[0]=0,0,0,0,0,2,0},grid())
+unlocked.materials.resume({mode="materials", world="SUMBER1", warehouse=trip.warehouse,
+    sources={"SUMBER1"}, index=1, baseline={["2"]=0,["5"]=0,["10"]=0,["14"]=0}})
+assert(unlocked.fg[5]==2 and #unlocked.calls==0, "unlocked worlds still honor native tile access")
+local unlockedWarehouse = make("GUDANG",nil,nearlyFull,grid(),grid())
+unlockedWarehouse.controls.mark()
+assert(not unlockedWarehouse.materials.warehouse, "an unlocked world is not accepted as a warehouse")
+print("PASS protected tiles in unlocked sources and unlocked warehouse refusal")
 '''
 with tempfile.TemporaryDirectory(prefix="humanhub-materials-") as directory:
     path = Path(directory) / "materials.luau"

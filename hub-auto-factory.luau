@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.169",
+	version = "0.4.170",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -9877,6 +9877,16 @@ do
 		return W and player and worldAuthority(W, player.UserId)
 	end
 
+	local function sourceAccess(W)
+		-- World tanpa world lock tetap memakai izin build asli di tiap tile.
+		return W.lock == nil or access(W)
+	end
+
+	local function sourceTileAllowed(W, x, y)
+		return sourceAccess(W) and W.areas and type(W.areas.mayBuild) == "function"
+			and W.areas.mayBuild(W.lock, x, y)
+	end
+
 	local function inventory(W, alive)
 		local reply
 		task.spawn(function()
@@ -9937,8 +9947,7 @@ do
 		local lavaSeed = selectedItemDefinition(5)
 		local grow = lavaSeed and tonumber(lavaSeed.grow)
 		local function targetLayer(world, x, y)
-			if not world.areas or type(world.areas.mayBuild) ~= "function"
-				or not world.areas.mayBuild(world.lock, x, y) then return nil end
+			if not sourceTileAllowed(world, x, y) then return nil end
 			local layer = Clear.layer(world, x, y)
 			local row = layer and world[layer] and world[layer][y]
 			local target = row and sourceBlocks[row[x]]
@@ -9955,7 +9964,7 @@ do
 				for _, drop in ipairs(factoryBaseDrops(W, id, true)) do
 					local x, y = math.floor(drop.x), math.floor(drop.y)
 					local cost = distances[keyOf(x, y)]
-					if cost and not attemptedDrops[drop.uid] and Path.standable(x, y)
+					if cost and not attemptedDrops[drop.uid] and sourceTileAllowed(W, x, y) and Path.standable(x, y)
 						and (not bestCost or cost < bestCost) then
 						best, bestCost = drop, cost
 					end
@@ -9982,7 +9991,7 @@ do
 					if not drop then return true end
 					attemptedDrops[drop.uid] = true
 					local x, y = math.floor(drop.x), math.floor(drop.y)
-					if Path.moveTo(x, y, alive) and alive() then
+					if Path.moveTo(x, y, alive) and alive() and sourceTileAllowed(W, x, y) then
 						collectDropsAtTile(W, inv, x, y, alive, false, nil, nil, wanted)
 					end
 					continue
@@ -10112,6 +10121,7 @@ do
 					if type(n) ~= "number" or n < 0 or n > 200 or n % 1 ~= 0 then error("stok awal tidak valid", 0) end
 				end
 				Materials.warehouse = point
+				Materials.sourceText = table.concat(job.sources, ", ")
 				if job.delivering then
 					if W.name ~= point.name then error("world tujuan tidak cocok", 0) end
 					Materials.say("Menurunkan bahan di " .. point.name)
@@ -10119,7 +10129,7 @@ do
 					if not alive() then return end
 					job.delivering = false
 				elseif W.name == job.sources[job.index] then
-					if access(W) then
+					if sourceAccess(W) then
 						Materials.say("Mengambil bahan di " .. W.name)
 						if gather(job, W, inv, alive) then job.index += 1 end
 					else
