@@ -57,6 +57,13 @@ test("startup refuses an existing malady before any world or inventory actions",
         local saved=e.get();assert(not e.factory.running and saved.world==nil)
     end
 end)
+test("a harmful malady cancels startup before the worker exists",function()
+    local e=setup();local f=e.factory
+    f.starting={};f.cycle=true;f.gen=2
+    e.attrs.Malady="gem";e.attrs.MaladyUntil=2000;e.listeners.MaladyUntil()
+    assert(not f.starting and not f.running and not f.cycle and f.gen==3)
+    assert(f.status:find("Gem Cuts",1,true))
+end)
 test("either attribute replication order is detected",function()
     for _,first in ipairs({"Malady","MaladyUntil"}) do
         local e=setup();e.factory.running=true;e.factory.gen=1

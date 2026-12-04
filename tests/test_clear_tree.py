@@ -223,7 +223,7 @@ program = "\n".join([
     extract("Factory.onMode = function()", "-- ---- Quest harian:"),
     ui_checks,
     checkpoint_prelude,
-    extract("local nextCheckpoint, lastPhase,", "\n\tcheckpoint()\n\tsetFactoryStatus("),
+    extract("local nextCheckpoint, lastPhase,", "\n\t\tcheckpoint()\n\t\tsetFactoryStatus("),
     checkpoint_checks,
 ])
 with tempfile.TemporaryDirectory(prefix="humanhub-clear-tree-") as directory:

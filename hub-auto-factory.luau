@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.170",
+	version = "0.4.171",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -3120,9 +3120,10 @@ local function setFactoryStatus(message, mode)
 end
 
 function Factory.stop(reason)
-	if not Factory.running then
+	if not Factory.running and not Factory.starting then
 		return
 	end
+	Factory.starting = nil
 	if Factory.cycle then Hub.recovery.write({}) end
 	Factory.running = false
 	Factory.gen += 1
@@ -3167,7 +3168,7 @@ function Factory.checkMalady()
 	-- pemulihan world tidak menyalakannya lagi setelah penghentian ini.
 	local saved = Hub.recovery.read()
 	if saved and (saved.mode == nil or saved.mode == "factory") then Hub.recovery.write({}) end
-	if Factory.running then
+	if Factory.running or Factory.starting then
 		Factory.stop(reason)
 	else
 		setFactoryStatus(reason)
@@ -6015,294 +6016,317 @@ local function startFactory(resume)
 	if Factory.running then
 		return true
 	end
-	if Farm.running or PNB.running then
-		setFactoryStatus("gagal: matikan Dirt Farm atau PNB terlebih dahulu")
-		return false
+	if Factory.starting then return false, "pending" end
+	local startup = {}
+	Factory.starting = startup
+	local startupGen = Factory.gen
+	local function startupAlive()
+		return not Hub.dead and Factory.starting == startup and Factory.gen == startupGen
 	end
-	Bind.resolve(true)
-	if not Factory.seedId and type(Factory.resolveSeedName) == "function" then
-		local ok, selected, reason = pcall(Factory.resolveSeedName)
-		if not ok or not selected then
-			setFactoryStatus(ok and reason or "gagal membaca nama seed")
+	local started, result, reason = pcall(function()
+		if Farm.running or PNB.running then
+			setFactoryStatus("gagal: matikan Dirt Farm atau PNB terlebih dahulu")
 			return false
 		end
-	end
-	local W, inv = Bind.W, Bind.inv
-	local seedId = Factory.seedId
-	local def = seedId and selectedItemDefinition(seedId)
-	local missing = {}
-	if not W then table.insert(missing, "world") end
-	if not inv then table.insert(missing, "inventory") end
-	if not Bind.CT then table.insert(missing, "controller") end
-	if type(Bind.hit) ~= "function" then table.insert(missing, "fungsi pukul") end
-	if type(Bind.setTile) ~= "function" then table.insert(missing, "fungsi pasang") end
-	if type(def) ~= "table" or def.kind ~= "seed" then table.insert(missing, "definisi seed") end
-	if #missing > 0 then
-		setFactoryStatus("gagal membaca: " .. table.concat(missing, ", "))
-		return false
-	end
-	-- Blok pasangan dari seed (mis. Pepper Tree Seed 4585 -> blok 4584).
-	-- PNB hanya memakainya di mode cycle, tapi id pasangannya tetap dicatat
-	-- di Factory.pairId supaya mode panen saja bisa membedakan "item blok
-	-- penuh" dari "hasil panen penuh".
-	local pairId, pairDef
-	do
-		local items = findItemDB()
-		pairId = seedId - 1
-		pairDef = items and items[pairId]
-		-- Blok pasangan tidak harus bertanda "farmable": Dirt, Rock, dan Cave
-		-- Background juga bisa dipasang lalu dihancurkan. Di ItemDB hanya
-		-- Sugar Cane yang farmable = true, jadi syarat lama membuat factory
-		-- menolak jalan untuk semua seed lain.
-		if type(pairDef) ~= "table" or pairDef.kind == "seed"
-			or def.name ~= (tostring(pairDef.name) .. " Seed") or Dig.protectedIds[pairId] then
-			pairId, pairDef = nil, nil
-			if Factory.cycle then
-				log("PNB dimatikan: seed " .. tostring(seedId) .. " tidak punya pasangan blok yang bisa dipasang")
+		Bind.resolve(true)
+		if not startupAlive() then return false, "cancelled" end
+		if not Factory.seedId and type(Factory.resolveSeedName) == "function" then
+			local ok, selected, reason = pcall(Factory.resolveSeedName)
+			if not ok or not selected then
+				setFactoryStatus(ok and reason or "gagal membaca nama seed")
+				return false
 			end
 		end
-	end
-	local baseId, baseDef = pairId, pairDef
-	if not Factory.cycle then
-		baseId, baseDef = nil, nil
-	end
-	Factory.inventorySyncAt = 0
-	Factory.syncInventory(W, inv, pairId, seedId)
-	local state = Bind.state()
-	local floorY = state and standingFloor(state)
-	if not floorY or not Path.standable(math.floor(state.x), floorY - 1) then
-		setFactoryStatus("gagal: karakter harus berdiri di atas lantai")
-		return false
-	end
-	-- Sekali saja: kalau client ini tidak bisa lompat, pathfinder hanya
-	-- memakai jalan kaki dan turun supaya tidak mengejar tile di atas.
-	local canJump = Path.probeJump()
-	if canJump == false then
-		log("lompat tidak berfungsi di client ini; pathfinder dibatasi ke jalan/turun")
-	end
-	Factory.running = true
-	Factory.gen += 1
-	Factory.treeMap = nil
-	Factory.treeMapWorld = nil
-	syncDropMemory(W)
-	Factory.dropTakeFailures = {}
-	Factory.harvested, Factory.planted = 0, 0
-	Factory.pnb = 0
-	Factory.phase = Factory.cycle and (#factoryBaseDrops(W, baseId) > 0 and "collect" or "harvest") or "manual"
-	Factory.seedName = def.name or ("Seed " .. seedId)
-	Factory.seedGrow = tonumber(def.grow) or 0
-	Factory.baseId, Factory.baseName = baseId, baseDef and baseDef.name or nil
-	Factory.pairId, Factory.pairName = pairId, pairDef and pairDef.name or nil
-	Factory.baseLayer = baseDef and (baseDef.background == true and "bg" or "fg") or nil
-	Factory.baseAtSelf = baseDef and (baseDef.background == true or baseDef.solid == false) or nil
-	Factory.workX, Factory.workStandX, Factory.workY = nil, nil, nil
-	Factory.pnbPathFailures = 0
-	Factory.pnbSkipUntil = nil
-	Factory.pnbLowWater = nil
-	Factory.pnbDraining = false
-	Factory.pnbDrainCount = 0
-	Factory.pnbDrainTarget = nil
-	Factory.pnbOldDrops = nil
-	Factory.dropFilter = nil
-	Factory.collectNeedsRoom = false
-	Factory.blockedDropId = nil
-	Factory.resumePNB = false
-	Factory.resumeCollect = false
-	Factory.seedRefillAt = 0
-	Factory.seedRefilling = false
-	if resume and resume.world == W.name and resume.seedId == seedId then
-		Factory.clearTree = resume.clearTree == true
-		Factory.phase = resume.phase
-		Factory.resumePNB = resume.resumePNB == true
-		Factory.resumeCollect = resume.resumeCollect == true
-		if resume.phase == "pnb" and baseId then
-			beginPNB(W, factoryCount(inv, baseId), true)
+		local W, inv = Bind.W, Bind.inv
+		local seedId = Factory.seedId
+		local def = seedId and selectedItemDefinition(seedId)
+		local missing = {}
+		if not W then table.insert(missing, "world") end
+		if not inv then table.insert(missing, "inventory") end
+		if not Bind.CT then table.insert(missing, "controller") end
+		if type(Bind.hit) ~= "function" then table.insert(missing, "fungsi pukul") end
+		if type(Bind.setTile) ~= "function" then table.insert(missing, "fungsi pasang") end
+		if type(def) ~= "table" or def.kind ~= "seed" then table.insert(missing, "definisi seed") end
+		if #missing > 0 then
+			setFactoryStatus("gagal membaca: " .. table.concat(missing, ", "))
+			return false
 		end
-	end
-	if Factory.cycle and factoryCount(inv, seedId) >= 200 then
-		Factory.phase = Factory.clearTree and "store" or "plant"
-		Factory.resumePNB = baseId ~= nil and factoryCount(inv, baseId) > 0
-		Factory.resumeCollect = not Factory.resumePNB and #factoryBaseDrops(W, baseId) > 0
-	end
-	Factory.harvestFailures = 0
-	Factory.harvestSkipUntil = nil
-	Factory.harvestFailCount = {}
-	Factory.harvestPathRetryAt = {}
-	Factory.homeWorld = W.name
-	Factory.lastRejoinAt = 0
-	-- Station PNB sengaja tidak dipilih di sini: lantai pemain bisa berubah
-	-- selama factory jalan, jadi station dicari saat fase PNB dimulai.
-	local gen, worldName = Factory.gen, W.name
-	local blocked = {}
-	local missingSince = nil
-	local nextCheckpoint, lastPhase, lastResumePNB, lastResumeCollect, lastClearTree = 0, nil, nil, nil, nil
-	local function checkpoint()
-		if not Factory.cycle then return end
-		local now = os.clock()
-		if now < nextCheckpoint and lastPhase == Factory.phase and lastResumePNB == Factory.resumePNB
-			and lastResumeCollect == Factory.resumeCollect and lastClearTree == Factory.clearTree then return end
-		nextCheckpoint = now + 30
-		lastPhase, lastResumePNB, lastResumeCollect = Factory.phase, Factory.resumePNB, Factory.resumeCollect
-		lastClearTree = Factory.clearTree
-		if Hub.recovery.write({
-			world = worldName, seedId = seedId, phase = Factory.phase,
-			resumePNB = Factory.resumePNB, resumeCollect = Factory.resumeCollect,
-			clearTree = Factory.clearTree,
-			attempts = 0, expires = os.time() + 600,
-		}) then Hub.recovery.arm() end
-	end
-	checkpoint()
-	setFactoryStatus(string.format("berjalan: %s, lantai Y=%d", Factory.seedName, floorY))
-	-- Klaim quest harian ikut hidup bersama Auto Factory, tanpa toggle sendiri.
-	-- Mengecek tiap 3 jam (cek pertama langsung) supaya server tidak dibebani.
-	if Quest and Quest.setEnabled then
-		Quest.setEnabled(true)
-	end
-	task.spawn(function()
-		-- xpcall supaya pesan error menyertakan lokasi (file:baris). Tanpa itu
-		-- console cuma menampilkan ":2991: attempt to index nil with number"
-		-- tanpa petunjuk fungsi mana yang gagal.
-		local ok, err = xpcall(function()
-			while factoryAlive(gen) do
-				checkpoint()
-				local s = Bind.state()
-				local currentW = Bind.getW()
-				local inLobby, picker = worldPickerVisible()
-				if not inLobby and s and s.dead == true then
-					-- Karakter mati: jangan terus memukul dari posisi terakhir.
-					Move.release()
-					if Factory.status ~= "Factory: karakter mati; menunggu respawn" then
-						setFactoryStatus("Factory: karakter mati; menunggu respawn")
-					end
-					task.wait(0.5)
-				elseif inLobby or not s or not standingFloor(s) or not currentW or currentW.name ~= worldName then
-					Move.release()
-					missingSince = missingSince or os.clock()
-					if not Factory.cycle then
-						Factory.stop("berhenti: posisi pemain atau world berubah")
-						break
-					end
-					if os.clock() - missingSince >= 2.5
-						and os.clock() - Factory.lastRejoinAt >= 5 then
-						Factory.lastRejoinAt = os.clock()
-						setFactoryStatus("Factory: kembali dari lobby ke " .. worldName)
-						local enterWorld = currentW and currentW.enter or W.enter
-						if type(enterWorld) == "function" then
-							local called, joined, reason, teleporting = pcall(enterWorld, worldName)
-							if called and joined == true and not teleporting then
-								closeWorldPicker(picker)
-								log("Factory rejoin: berhasil ke " .. worldName)
-							else
-								local why = called and reason or joined
-								log("Factory rejoin: " .. tostring(why))
-								setFactoryStatus("Factory: masuk ulang " .. worldName .. " gagal; mencoba lagi")
+		-- Blok pasangan dari seed (mis. Pepper Tree Seed 4585 -> blok 4584).
+		-- PNB hanya memakainya di mode cycle, tapi id pasangannya tetap dicatat
+		-- di Factory.pairId supaya mode panen saja bisa membedakan "item blok
+		-- penuh" dari "hasil panen penuh".
+		local pairId, pairDef
+		do
+			local items = findItemDB()
+			pairId = seedId - 1
+			pairDef = items and items[pairId]
+			-- Blok pasangan tidak harus bertanda "farmable": Dirt, Rock, dan Cave
+			-- Background juga bisa dipasang lalu dihancurkan. Di ItemDB hanya
+			-- Sugar Cane yang farmable = true, jadi syarat lama membuat factory
+			-- menolak jalan untuk semua seed lain.
+			if type(pairDef) ~= "table" or pairDef.kind == "seed"
+				or def.name ~= (tostring(pairDef.name) .. " Seed") or Dig.protectedIds[pairId] then
+				pairId, pairDef = nil, nil
+				if Factory.cycle then
+					log("PNB dimatikan: seed " .. tostring(seedId) .. " tidak punya pasangan blok yang bisa dipasang")
+				end
+			end
+		end
+		local baseId, baseDef
+		Factory.inventorySyncAt = 0
+		Factory.syncInventory(W, inv, pairId, seedId)
+		if not startupAlive() then return false, "cancelled" end
+		local state = Bind.state()
+		local floorY = state and standingFloor(state)
+		if not floorY or not Path.standable(math.floor(state.x), floorY - 1) then
+			setFactoryStatus("gagal: karakter harus berdiri di atas lantai")
+			return false
+		end
+		-- Sekali saja: kalau client ini tidak bisa lompat, pathfinder hanya
+		-- memakai jalan kaki dan turun supaya tidak mengejar tile di atas.
+		local canJump = Path.probeJump()
+		if not startupAlive() then return false, "cancelled" end
+		if Factory.checkMalady() then return false, "cancelled" end
+		-- Binding dan probe dapat yield. Mode dari callback UI bisa berubah
+		-- selama itu; tentukan data PNB dari mode yang benar-benar akan berjalan.
+		baseId, baseDef = nil, nil
+		if Factory.cycle then
+			baseId, baseDef = pairId, pairDef
+			if not baseId then
+				setFactoryStatus("gagal: seed pilihan tidak mempunyai blok pasangan untuk Auto Factory")
+				return false
+			end
+		end
+		if canJump == false then
+			log("lompat tidak berfungsi di client ini; pathfinder dibatasi ke jalan/turun")
+		end
+		Factory.running = true
+		Factory.gen += 1
+		Factory.treeMap = nil
+		Factory.treeMapWorld = nil
+		syncDropMemory(W)
+		Factory.dropTakeFailures = {}
+		Factory.harvested, Factory.planted = 0, 0
+		Factory.pnb = 0
+		Factory.phase = Factory.cycle and (#factoryBaseDrops(W, baseId) > 0 and "collect" or "harvest") or "manual"
+		Factory.seedName = def.name or ("Seed " .. seedId)
+		Factory.seedGrow = tonumber(def.grow) or 0
+		Factory.baseId, Factory.baseName = baseId, baseDef and baseDef.name or nil
+		Factory.pairId, Factory.pairName = pairId, pairDef and pairDef.name or nil
+		Factory.baseLayer = baseDef and (baseDef.background == true and "bg" or "fg") or nil
+		Factory.baseAtSelf = baseDef and (baseDef.background == true or baseDef.solid == false) or nil
+		Factory.workX, Factory.workStandX, Factory.workY = nil, nil, nil
+		Factory.pnbPathFailures = 0
+		Factory.pnbSkipUntil = nil
+		Factory.pnbLowWater = nil
+		Factory.pnbDraining = false
+		Factory.pnbDrainCount = 0
+		Factory.pnbDrainTarget = nil
+		Factory.pnbOldDrops = nil
+		Factory.dropFilter = nil
+		Factory.collectNeedsRoom = false
+		Factory.blockedDropId = nil
+		Factory.resumePNB = false
+		Factory.resumeCollect = false
+		Factory.seedRefillAt = 0
+		Factory.seedRefilling = false
+		if resume and resume.world == W.name and resume.seedId == seedId then
+			Factory.clearTree = resume.clearTree == true
+			Factory.phase = resume.phase
+			Factory.resumePNB = resume.resumePNB == true
+			Factory.resumeCollect = resume.resumeCollect == true
+			if resume.phase == "pnb" and baseId then
+				beginPNB(W, factoryCount(inv, baseId), true)
+			end
+		end
+		if Factory.cycle and factoryCount(inv, seedId) >= 200 then
+			Factory.phase = Factory.clearTree and "store" or "plant"
+			Factory.resumePNB = baseId ~= nil and factoryCount(inv, baseId) > 0
+			Factory.resumeCollect = not Factory.resumePNB and #factoryBaseDrops(W, baseId) > 0
+		end
+		Factory.harvestFailures = 0
+		Factory.harvestSkipUntil = nil
+		Factory.harvestFailCount = {}
+		Factory.harvestPathRetryAt = {}
+		Factory.homeWorld = W.name
+		Factory.lastRejoinAt = 0
+		-- Station PNB sengaja tidak dipilih di sini: lantai pemain bisa berubah
+		-- selama factory jalan, jadi station dicari saat fase PNB dimulai.
+		local gen, worldName = Factory.gen, W.name
+		local blocked = {}
+		local missingSince = nil
+		local nextCheckpoint, lastPhase, lastResumePNB, lastResumeCollect, lastClearTree = 0, nil, nil, nil, nil
+		local function checkpoint()
+			if not Factory.cycle then return end
+			local now = os.clock()
+			if now < nextCheckpoint and lastPhase == Factory.phase and lastResumePNB == Factory.resumePNB
+				and lastResumeCollect == Factory.resumeCollect and lastClearTree == Factory.clearTree then return end
+			nextCheckpoint = now + 30
+			lastPhase, lastResumePNB, lastResumeCollect = Factory.phase, Factory.resumePNB, Factory.resumeCollect
+			lastClearTree = Factory.clearTree
+			if Hub.recovery.write({
+				world = worldName, seedId = seedId, phase = Factory.phase,
+				resumePNB = Factory.resumePNB, resumeCollect = Factory.resumeCollect,
+				clearTree = Factory.clearTree,
+				attempts = 0, expires = os.time() + 600,
+			}) then Hub.recovery.arm() end
+		end
+		checkpoint()
+		setFactoryStatus(string.format("berjalan: %s, lantai Y=%d", Factory.seedName, floorY))
+		-- Klaim quest harian ikut hidup bersama Auto Factory, tanpa toggle sendiri.
+		-- Mengecek tiap 3 jam (cek pertama langsung) supaya server tidak dibebani.
+		if Quest and Quest.setEnabled then
+			Quest.setEnabled(true)
+		end
+		task.spawn(function()
+			-- xpcall supaya pesan error menyertakan lokasi (file:baris). Tanpa itu
+			-- console cuma menampilkan ":2991: attempt to index nil with number"
+			-- tanpa petunjuk fungsi mana yang gagal.
+			local ok, err = xpcall(function()
+				while factoryAlive(gen) do
+					checkpoint()
+					local s = Bind.state()
+					local currentW = Bind.getW()
+					local inLobby, picker = worldPickerVisible()
+					if not inLobby and s and s.dead == true then
+						-- Karakter mati: jangan terus memukul dari posisi terakhir.
+						Move.release()
+						if Factory.status ~= "Factory: karakter mati; menunggu respawn" then
+							setFactoryStatus("Factory: karakter mati; menunggu respawn")
+						end
+						task.wait(0.5)
+					elseif inLobby or not s or not standingFloor(s) or not currentW or currentW.name ~= worldName then
+						Move.release()
+						missingSince = missingSince or os.clock()
+						if not Factory.cycle then
+							Factory.stop("berhenti: posisi pemain atau world berubah")
+							break
+						end
+						if os.clock() - missingSince >= 2.5
+							and os.clock() - Factory.lastRejoinAt >= 5 then
+							Factory.lastRejoinAt = os.clock()
+							setFactoryStatus("Factory: kembali dari lobby ke " .. worldName)
+							local enterWorld = currentW and currentW.enter or W.enter
+							if type(enterWorld) == "function" then
+								local called, joined, reason, teleporting = pcall(enterWorld, worldName)
+								if called and joined == true and not teleporting then
+									closeWorldPicker(picker)
+									log("Factory rejoin: berhasil ke " .. worldName)
+								else
+									local why = called and reason or joined
+									log("Factory rejoin: " .. tostring(why))
+									setFactoryStatus("Factory: masuk ulang " .. worldName .. " gagal; mencoba lagi")
+								end
 							end
+							Bind.resolve(true)
 						end
-						Bind.resolve(true)
-					end
-					task.wait(0.5)
-				else
-					if missingSince then
-						Bind.resolve(true)
-						if Bind.W and Bind.W.name == worldName then
-							W, inv = Bind.W, Bind.inv or inv
-						end
-						blocked = {}
-						missingSince = nil
-						setFactoryStatus("Factory: kembali ke " .. worldName .. "; lanjut " .. Factory.phase)
-					end
-					local currentSeed = Factory.seedId
-					if DropMemory.inventoryCheck and DropMemory.world == W and DropMemory.grid == W.fg then
-						Factory.syncInventory(W, inv, Factory.baseId or Factory.pairId, currentSeed)
-						if not factoryAlive(gen) then break end
-					end
-					local currentFloor = standingFloor(s)
-					if Factory.cycle then
-						task.wait(factoryCycleStep(W, inv, s, currentSeed, blocked, gen))
+						task.wait(0.5)
 					else
-						local paused = false
-						if Factory.harvest and not Factory.plant
-							and factoryHarvestCapacity(inv, currentSeed, Factory.baseId or Factory.pairId) then
-							Move.release()
-							setFactoryStatus("Factory: inventory penuh atau kapasitas belum terbaca; panen ditahan")
-							task.wait(0.5)
-							paused = true
+						if missingSince then
+							Bind.resolve(true)
+							if Bind.W and Bind.W.name == worldName then
+								W, inv = Bind.W, Bind.inv or inv
+							end
+							blocked = {}
+							missingSince = nil
+							setFactoryStatus("Factory: kembali ke " .. worldName .. "; lanjut " .. Factory.phase)
 						end
-						if not paused and Factory.collectNeedsRoom then
-							local dropId = Factory.blockedDropId
-							local dropRoom = dropId and factoryRoom(inv, dropId) or 0
-							if dropId and dropId == (Factory.baseId or Factory.pairId) then
-								-- Auto Harvest/Plant saja: item blok penuh bukan
-								-- alasan menahan panen. Biarkan panen jalan terus.
-								Factory.collectNeedsRoom = false
-								Factory.blockedDropId = nil
-							elseif dropRoom > 0 then
-								Factory.collectNeedsRoom = false
-								Factory.blockedDropId = nil
-								local picked = collectDropsNearby(W, inv, s, 1.6)
-								if picked > 0 then
-									setFactoryStatus(string.format("Factory: ambil drop tertinggal +%d", picked))
-									task.wait(0.2)
+						local currentSeed = Factory.seedId
+						if DropMemory.inventoryCheck and DropMemory.world == W and DropMemory.grid == W.fg then
+							Factory.syncInventory(W, inv, Factory.baseId or Factory.pairId, currentSeed)
+							if not factoryAlive(gen) then break end
+						end
+						local currentFloor = standingFloor(s)
+						if Factory.cycle then
+							task.wait(factoryCycleStep(W, inv, s, currentSeed, blocked, gen))
+						else
+							local paused = false
+							if Factory.harvest and not Factory.plant
+								and factoryHarvestCapacity(inv, currentSeed, Factory.baseId or Factory.pairId) then
+								Move.release()
+								setFactoryStatus("Factory: inventory penuh atau kapasitas belum terbaca; panen ditahan")
+								task.wait(0.5)
+								paused = true
+							end
+							if not paused and Factory.collectNeedsRoom then
+								local dropId = Factory.blockedDropId
+								local dropRoom = dropId and factoryRoom(inv, dropId) or 0
+								if dropId and dropId == (Factory.baseId or Factory.pairId) then
+									-- Auto Harvest/Plant saja: item blok penuh bukan
+									-- alasan menahan panen. Biarkan panen jalan terus.
+									Factory.collectNeedsRoom = false
+									Factory.blockedDropId = nil
+								elseif dropRoom > 0 then
+									Factory.collectNeedsRoom = false
+									Factory.blockedDropId = nil
+									local picked = collectDropsNearby(W, inv, s, 1.6)
+									if picked > 0 then
+										setFactoryStatus(string.format("Factory: ambil drop tertinggal +%d", picked))
+										task.wait(0.2)
+										paused = true
+									end
+								else
+									local dropDef = dropId and selectedItemDefinition(dropId) or nil
+									local dropName = type(dropDef) == "table" and (dropDef.name or tostring(dropId)) or "hasil panen"
+									Move.release()
+									local msg = string.format("Factory: %s penuh; panen ditahan supaya drop tidak tertinggal", dropName)
+									if Factory.status ~= msg then
+										setFactoryStatus(msg)
+									end
+									task.wait(1)
 									paused = true
 								end
-							else
-								local dropDef = dropId and selectedItemDefinition(dropId) or nil
-								local dropName = type(dropDef) == "table" and (dropDef.name or tostring(dropId)) or "hasil panen"
-								Move.release()
-								local msg = string.format("Factory: %s penuh; panen ditahan supaya drop tidak tertinggal", dropName)
-								if Factory.status ~= msg then
-									setFactoryStatus(msg)
-								end
-								task.wait(1)
-								paused = true
 							end
-						end
-						if not paused and Factory.plant and factoryCount(inv, currentSeed) <= 0 then
-							local refilling = factoryRefillSeeds(W, inv, s, blocked, gen)
-							if refilling or not Factory.harvest then
-								if not refilling then
-									setFactoryStatus("Auto Plant: menunggu seed pilihan di world atau backpack")
-								end
-								task.wait(refilling and 0.2 or 1)
-								paused = true
-							end
-						end
-						if not paused then
-							local target = factoryTarget(W, s, currentSeed, blocked)
-							if target then
-								local worked, reason = factoryWork(W, inv, target, currentSeed, gen)
-								if factoryAlive(gen) then
-									if worked then
-										setFactoryStatus(string.format("%s: panen %d, tanam %d (Y=%d)",
-												Factory.seedName, Factory.harvested, Factory.planted, currentFloor))
-									else
-										blocked[currentSeed .. ":" .. target.kind .. ":" .. target.y .. ":" .. target.x] = os.clock() + 4
+							if not paused and Factory.plant and factoryCount(inv, currentSeed) <= 0 then
+								local refilling = factoryRefillSeeds(W, inv, s, blocked, gen)
+								if refilling or not Factory.harvest then
+									if not refilling then
+										setFactoryStatus("Auto Plant: menunggu seed pilihan di world atau backpack")
 									end
+									task.wait(refilling and 0.2 or 1)
+									paused = true
 								end
-								task.wait(target.kind == "harvest" and worked and 0.06 or 0.18)
-							else
-								collectDropsNearby(W, inv, s, 1.35)
-								setFactoryStatus(string.format("%s: belum ada pohon matang â€” %s",
-									Factory.seedName or "Auto Harvest/Plant", factoryGrowDesc(W, currentSeed)))
-								task.wait(1)
+							end
+							if not paused then
+								local target = factoryTarget(W, s, currentSeed, blocked)
+								if target then
+									local worked, reason = factoryWork(W, inv, target, currentSeed, gen)
+									if factoryAlive(gen) then
+										if worked then
+											setFactoryStatus(string.format("%s: panen %d, tanam %d (Y=%d)",
+													Factory.seedName, Factory.harvested, Factory.planted, currentFloor))
+										else
+											blocked[currentSeed .. ":" .. target.kind .. ":" .. target.y .. ":" .. target.x] = os.clock() + 4
+										end
+									end
+									task.wait(target.kind == "harvest" and worked and 0.06 or 0.18)
+								else
+									collectDropsNearby(W, inv, s, 1.35)
+									setFactoryStatus(string.format("%s: belum ada pohon matang â€” %s",
+										Factory.seedName or "Auto Harvest/Plant", factoryGrowDesc(W, currentSeed)))
+									task.wait(1)
+								end
 							end
 						end
 					end
 				end
+			end, function(e)
+				local trace = debug.traceback(nil, 2)
+				if type(trace) == "string" then
+					trace = trace:gsub("%s*\n%s*", " <- ")
+				end
+				return tostring(e) .. " | " .. tostring(trace)
+			end)
+			if not ok and factoryAlive(gen) then
+				log("Auto Harvest/Plant error: " .. tostring(err))
+				Factory.stop("berhenti: terjadi error (lihat console)")
 			end
-		end, function(e)
-			local trace = debug.traceback(nil, 2)
-			if type(trace) == "string" then
-				trace = trace:gsub("%s*\n%s*", " <- ")
-			end
-			return tostring(e) .. " | " .. tostring(trace)
 		end)
-		if not ok and factoryAlive(gen) then
-			log("Auto Harvest/Plant error: " .. tostring(err))
-			Factory.stop("berhenti: terjadi error (lihat console)")
-		end
+		return true
 	end)
-	return true
+	if Factory.starting == startup then Factory.starting = nil end
+	if not started then error(result, 0) end
+	return result, reason
 end
 
 function Factory.setMode(mode, on)
@@ -6310,14 +6334,19 @@ function Factory.setMode(mode, on)
 		or (mode ~= "cycle" and Factory.cycle)) then
 		Factory.stop("beralih mode Auto Farming")
 	end
+	if Factory.starting and Factory[mode] ~= on then
+		Factory.starting = nil
+		Factory.gen += 1
+	end
 	if mode == "cycle" and not on then Hub.recovery.write({}) end
 	Factory[mode] = on
-	if on then
-		if startFactory() then
+	if on or (not Factory.running and (Factory.harvest or Factory.plant or Factory.cycle)) then
+		local started, reason = startFactory()
+		if started then
 			if Factory.onMode then
 				pcall(Factory.onMode)
 			end
-		else
+		elseif reason ~= "cancelled" and reason ~= "pending" then
 			Factory[mode] = false
 			if Factory.onMode then
 				pcall(Factory.onMode)
@@ -10679,14 +10708,14 @@ function Hub.recovery.resume()
 							Factory.seedId = current.seedId
 							Factory.clearTree = current.clearTree == true
 							Factory.cycle = true
-							local ok, started = pcall(startFactory, current)
+							local ok, started, reason = pcall(startFactory, current)
 							if Hub.dead then return end
 							if ok and started then
 								log("Factory: dilanjutkan di " .. saved.world .. " (" .. Factory.phase .. ") setelah reload")
 								if Factory.onMode then pcall(Factory.onMode) end
 								return
 							end
-							Factory.cycle = false
+							if reason ~= "cancelled" and reason ~= "pending" then Factory.cycle = false end
 							if not ok then log("Factory: pemulihan belum siap: " .. tostring(started)) end
 						end
 					end
