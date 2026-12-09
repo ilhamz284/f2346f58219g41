@@ -10336,6 +10336,11 @@ do
 		if world and world:upper() == source then return target .. rest end
 		return value:upper() == source and target or value
 	end
+	function Clone.matches(W, t, id)
+		if not W or at(W, t.layer, t.x, t.y) ~= id then return false end
+		local flip = W.flips and W.flips[t.layer] and W.flips[t.layer][t.y * W.w + t.x] == true or false
+		return id ~= t.id or flip == (t.flip == true)
+	end
 	function Clone.payload(t, targetId, items, source, target)
 		local m, d, old = t.meta, items[targetId], items[t.id]
 		if not m or not d then return nil end
@@ -10361,7 +10366,7 @@ do
 			end
 			r.total += 1
 			local current = at(W, t.layer, t.x, t.y)
-			if W and current == id then r.placed += 1; p.matched += 1
+			if Clone.matches(W, t, id) then r.placed += 1; p.matched += 1
 			else
 				r.needed += 1
 				local obstacle = current ~= 0
@@ -10385,9 +10390,12 @@ do
 	local overview = scanSec:Paragraph({ Title = "Desain tersimpan", Desc = "Belum ada desain. Masuk ke world sumber lalu tekan Scan." })
 	local runToggle, sourceDrop, replacementDrop, detail, report, selectedId, targetInput
 	local sourceLabels, replacementLabels = {}, {}
+	function Clone.nativeThread()
+		if type(setthreadidentity) == "function" then pcall(setthreadidentity, 8) end
+	end
 	local function say(message)
 		Clone.status = message
-		if not Hub.dead then status:SetDesc(message) end
+		if not Hub.dead then Clone.nativeThread(); pcall(status.SetDesc, status, message) end
 	end
 	local function busy()
 		return Farm.running or PNB.running or Factory.running or Factory.starting or Surgery.running
@@ -10409,6 +10417,7 @@ do
 		local args = table.pack(...)
 		Clone.pending = request
 		task.spawn(function()
+			Clone.nativeThread()
 			if alive() then request.result = table.pack(pcall(W.call, remote, table.unpack(args, 1, args.n)))
 			else request.result = { false, "dibatalkan" } end
 			request.done = true
@@ -10448,6 +10457,7 @@ do
 		return ok, ok and Clone.filename or tostring(err)
 	end
 	function Clone.refresh(counts)
+		Clone.nativeThread()
 		local s = Clone.snapshot
 		if not s then return end
 		local items = Bind.context and Bind.context.Items or findItemDB()
@@ -10510,6 +10520,7 @@ do
 		Clone.scanning = true; Clone.gen += 1
 		local gen = Clone.gen
 		task.spawn(function()
+			Clone.nativeThread()
 			local ok, err = pcall(function()
 				local W, _, _, items = worldReady()
 				local grid, name = W.fg, W.name
@@ -10562,7 +10573,7 @@ do
 		if message then say(message) end
 	end
 	local function allowed(W, x, y)
-		if not worldAuthority(W, Players.LocalPlayer.UserId) then return false end
+		if W.lock ~= nil and not worldAuthority(W, Players.LocalPlayer.UserId) then return false end
 		local ok, result = pcall(W.areas.mayBuild, W.lock, x, y)
 		return ok and result == true
 	end
@@ -10593,12 +10604,13 @@ do
 		Clone.completedMeta = {}
 		local gen = Clone.gen
 		task.spawn(function()
-			local ok, err = pcall(function()
+			Clone.nativeThread()
+			local ok, err = xpcall(function()
 				local W, inv, state, items = worldReady()
 				if W.name == s.source then error("World sumber dipertahankan. Masuk ke world tujuan yang berbeda.", 0) end
 				if W.name ~= Clone.target then error("Masuk ke world tujuan " .. Clone.target .. " terlebih dahulu.", 0) end
 				if W.w ~= s.width or W.h ~= s.height then error("Ukuran world tujuan berbeda dari desain.", 0) end
-				if not worldAuthority(W, Players.LocalPlayer.UserId) then error("World tujuan harus milikmu atau kamu admin world.", 0) end
+				if W.lock ~= nil and not worldAuthority(W, Players.LocalPlayer.UserId) then error("World tujuan terkunci; perlu akses owner/admin.", 0) end
 				local valid, reason = Clone.validate(s, Clone.mapping, items)
 				if not valid then error(reason, 0) end
 				local name, grid = W.name, W.fg
@@ -10615,7 +10627,7 @@ do
 				local pending = {}
 				for _, t in ipairs(s.tiles) do
 					local id = Clone.mapping[tostring(t.id)] or t.id
-					if at(W, t.layer, t.x, t.y) ~= id then pending[#pending + 1] = { tile = t, id = id } end
+					if not Clone.matches(W, t, id) then pending[#pending + 1] = { tile = t, id = id } end
 				end
 				local placed, metaDone = 0, 0
 				Path.clearEdges()
@@ -10646,12 +10658,12 @@ do
 					-- Native hit always hits foreground first. Never remove unrelated
 					-- foreground while trying to replace a background layer.
 					if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 then error("Foreground menghalangi background; siapkan tile dahulu.", 0) end
-					if at(W, t.layer, t.x, t.y) ~= 0 and at(W, t.layer, t.x, t.y) ~= id then
+					if at(W, t.layer, t.x, t.y) ~= 0 and not Clone.matches(W, t, id) then
 						if not Clone.replaceOccupied then error("Tile target terisi barang lain.", 0) end
 						local cleared = Clear.work(W, { x = t.x, y = t.y }, alive, function(world, x, y)
 							if not allowed(world, x, y) then return nil end
 							local current = at(world, t.layer, x, y)
-							return current ~= 0 and current ~= id and not Dig.isProtected(current, x, y) and t.layer or nil
+							return current ~= 0 and not Clone.matches(world, t, id) and not Dig.isProtected(current, x, y) and t.layer or nil
 						end)
 						if not cleared or at(W, t.layer, t.x, t.y) ~= 0 then error("Penghalang tile belum bisa dibersihkan.", 0) end
 					end
@@ -10665,7 +10677,7 @@ do
 						inv:remove(id, 1)
 						task.wait(0.35)
 						counts = inventory(W, alive)
-						if at(W, t.layer, t.x, t.y) ~= id or counts[id] ~= before - 1 then
+						if not Clone.matches(W, t, id) or counts[id] ~= before - 1 then
 							error("Pemasangan belum terkonfirmasi server di " .. t.x .. "," .. t.y .. ". Proses dihentikan untuk cek ulang.", 0)
 						end
 						placed += 1
@@ -10711,8 +10723,9 @@ do
 				Clone.refresh(counts)
 				if not alive() then error("Pembangunan dijeda.", 0) end
 				Clone.stop(string.format("Clone selesai di %s: %d blok dipasang, %d isi disalin. %d isi dilewatkan karena jenis pengganti berbeda.", name, placed, metaDone, p.metadataSkipped))
-			end)
-			if Clone.gen == gen then Clone.stop(ok and "Clone selesai." or ("Clone dijeda: " .. tostring(err))) end
+			end, function(reason) return tostring(reason) .. "\n" .. debug.traceback() end)
+			if not ok then Clone.lastError = err; log("Clone World: " .. tostring(err)) end
+			if Clone.gen == gen then Clone.stop(ok and "Clone selesai." or ("Clone dijeda: " .. tostring(err):match("^[^\n]+"))) end
 		end)
 		return true
 	end
@@ -10776,7 +10789,7 @@ do
 	targetInput = buildSec:Input({ Title = "World tujuan", Placeholder = "Nama world lain", Value = "", Callback = function(value)
 		if not Clone.syncing then Clone.setTarget(value) end
 	end })
-	buildSec:Button({ Title = "Masuk world tujuan (belum membangun)", Callback = function()
+	function Clone.go()
 		if Clone.running or Clone.scanning or busy() or Clone.pending then say("Jeda proses lain dahulu."); return end
 		if not Clone.snapshot or Clone.target == "" or Clone.target == Clone.snapshot.source then say("Scan desain dan isi world tujuan yang berbeda dahulu."); return end
 		if Bind.W and Bind.W.name == Clone.target then Clone.refresh(); say("Sudah di world tujuan. Periksa kebutuhan lalu aktifkan Mulai / lanjut."); return end
@@ -10793,7 +10806,8 @@ do
 		if not Hub.recovery.queued then Hub.recovery.write({}); say("Antrean teleport gagal. Masuk manual lalu muat desain."); return end
 		say("Menuju " .. Clone.target .. "; desain akan dimuat dalam keadaan jeda.")
 		Bind.context.exitWorld()
-	end })
+	end
+	buildSec:Button({ Title = "Masuk world tujuan (belum membangun)", Callback = Clone.go })
 	buildSec:Toggle({ Title = "Bersihkan tile desain yang berbeda", Value = false,
 		Desc = "Hanya membersihkan penghalang tepat di koordinat yang akan dipasang. Lock, Main Door, Bedrock, dan tile di luar desain dipertahankan.",
 		Callback = function(on) if not Clone.running then Clone.replaceOccupied = on == true end end })
@@ -10809,6 +10823,7 @@ do
 		if Clone.resuming then return end
 		Clone.resuming = true
 		task.spawn(function()
+			Clone.nativeThread()
 			local deadline = os.clock() + 120
 			local ok, err = pcall(function()
 				if type(saved.designFile) ~= "string" or not saved.designFile:match("%.json$")

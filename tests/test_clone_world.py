@@ -64,9 +64,17 @@ end)
 test("plan counts whole design outside target and subtracts matching target tiles",function()
     local p=Clone.plan(s,{},nil,{[100]=1},items)
     assert(p.total==7 and p.matched==0 and #p.tasks==7 and p.missing==6)
-    local target=world("TARGET");target.fg[2][0]=100;target.bg[2][0]=104
+    local target=world("TARGET");target.fg[2][0]=100;target.bg[2][0]=104;target.flips.fg[16]=true
     p=Clone.plan(s,{},target,{},items)
     assert(p.matched==2 and #p.tasks==5 and p.missing==5)
+end)
+test("same item with a different orientation needs rebuilding instead of a false match",function()
+    local target=world("TARGET");target.fg[2][0]=100
+    local p=Clone.plan(s,{},target,{[100]=1},items)
+    assert(p.matched==0 and p.conflicts==1)
+    target.flips.fg[16]=true
+    p=Clone.plan(s,{},target,{[100]=1},items)
+    assert(p.matched==1 and p.conflicts==0)
 end)
 test("replacement demand aggregates without spending the same inventory twice",function()
     local p=Clone.plan(s,{["100"]=106,["102"]=106},nil,{[106]=1},items)
@@ -134,6 +142,7 @@ local function environment()
     env.readfile=function()return "json"end
     env.getgenv=function()return {}end
     env.writefile=function()end
+    env.log=function()end
     local clock=0
     env.os={time=os.time,clock=function()return clock end}
     env.task={spawn=function(fn)table.insert(queued,coroutine.create(fn))end,
@@ -213,6 +222,10 @@ end)
 test("native area denial and protected obstacles prevent placement",function()
     local e=environment();e.W.areas.mayBuild=function()return false end;e.c.start();e.drain();assert(e.counts()==0)
     e=environment();e.W.fg[2][2]=8;e.c.replaceOccupied=true;e.c.start();e.drain();assert(e.counts()==0)
+end)
+test("unlocked destinations still use native area permissions",function()
+    local e=environment();e.W.lock=nil;e.c.start();e.drain();assert(e.counts()==1)
+    e=environment();e.W.lock=nil;e.W.areas.mayBuild=function()return false end;e.c.start();e.drain();assert(e.counts()==0)
 end)
 test("owner scan captures door info and signs, visitor scan omits private metadata",function()
     for _,owner in ipairs({1,2})do
