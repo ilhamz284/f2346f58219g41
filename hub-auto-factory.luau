@@ -10852,7 +10852,11 @@ do
 				if result == false then error("Server menolak perubahan isi door/sign.", 0) end
 				task.wait(0.2)
 				if remote == "EditSign" then
-					if not W.signs or W.signs[t.y * W.w + t.x] ~= payload then error("Teks sign belum terkonfirmasi.", 0) end
+						for _=1,5 do
+							if W.signs and (W.signs[t.y * W.w + t.x] or "")==payload then break end
+							task.wait(.15);if not alive() then error("Penyalinan isi dijeda.",0) end
+						end
+						if not W.signs or (W.signs[t.y * W.w + t.x] or "") ~= payload then error("Teks sign belum terkonfirmasi.", 0) end
 				else
 					local info = rpc(W, alive, "DoorInfo", t.x, t.y)
 					if type(info) ~= "table" then error("Isi door belum terkonfirmasi.", 0) end
