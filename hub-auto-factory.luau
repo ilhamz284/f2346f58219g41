@@ -10562,6 +10562,7 @@ do
 		if type(setthreadidentity) == "function" then pcall(setthreadidentity, 8) end
 	end
 	local function say(message)
+		if Clone.status == message then return end
 		Clone.status = message
 		if not Hub.dead then Clone.nativeThread(); pcall(status.SetDesc, status, message) end
 	end
