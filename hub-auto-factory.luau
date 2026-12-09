@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.173",
+	version = "0.4.174",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -1346,6 +1346,16 @@ function Move.jump()
 	return false
 end
 
+function Move.airJump()
+	local c, s = Bind.context, Bind.state()
+	if not c or not s or s.grounded or type(c.wornWings) ~= "function" then return false end
+	local wings = c.wornWings()
+	local def = wings and c.Items[wings]
+	if not def or not def.doubleJump or type(c.airJumped) ~= "number"
+		or c.airJumped >= c.invUI.airJumpLimit(def) then return false end
+	return sendJump()
+end
+
 function Move.idle(a, b)
 	task.wait(rnd(a, b))
 end
@@ -1375,7 +1385,7 @@ local function moveStandable(W, x, y)
 		return false
 	end
 	local floor = W.fg and W.fg[y + 1] and W.fg[y + 1][x]
-	return (not Bind.solid(x, y)) and (Bind.solid(x, y + 1) or floor == 102)
+	return (not Bind.solid(x, y)) and (Bind.solid(x, y + 1) or Bind.isPlatformId(floor))
 end
 
 -- true kalau karakter menempel tepi world atau berdiri di tile yang tidak
@@ -3377,6 +3387,11 @@ function Path.probeJump()
 	return Path.canJump
 end
 
+function Bind.isPlatformId(id)
+ local items = Bind.context and Bind.context.Items
+ return id == 102 or (items and items[id] and items[id].platform == true) or false
+end
+
 function Path.standable(x, y)
 	local W = Bind.getW()
 	if not W then
@@ -3388,7 +3403,7 @@ function Path.standable(x, y)
 		return false
 	end
 	local floor = W.fg and W.fg[y + 1] and W.fg[y + 1][x]
-	return (not Bind.solid(x, y)) and (Bind.solid(x, y + 1) or floor == 102)
+	return (not Bind.solid(x, y)) and (Bind.solid(x, y + 1) or Bind.isPlatformId(floor))
 end
 
 -- Dijkstra kecil dari tile pemain. Hasil: dist[key], parent[key].
@@ -3422,7 +3437,7 @@ function Path.explore(sx, sy, maxNodes)
 			return false
 		end
 		local floor = W.fg and W.fg[y + 1] and W.fg[y + 1][x]
-		return (not isSolid(x, y)) and (isSolid(x, y + 1) or floor == 102)
+		return (not isSolid(x, y)) and (isSolid(x, y + 1) or Bind.isPlatformId(floor))
 	end
 	-- Wooden Platform (id 102) adalah platform satu arah: bisa ditembus dari
 	-- bawah, tapi tetap bisa dipijak. Jangan pernah menganggapnya langit-langit.
@@ -3431,7 +3446,7 @@ function Path.explore(sx, sy, maxNodes)
 			return false
 		end
 		local row = W.fg and W.fg[y]
-		return (row and row[x] or 0) == 102
+		return Bind.isPlatformId(row and row[x] or 0)
 	end
 	local dist, parent = {}, {}
 	local startKey = keyOf(sx, sy)
@@ -3567,9 +3582,34 @@ function Path.explore(sx, sy, maxNodes)
 				end
 			end
 
+			-- Jump vertically in an open column, then enter above the ledge.
+			-- A direct diagonal jump rejects the landing block as a ceiling.
+			if Path.canJump ~= false then
+				local context = Bind.context
+				local wings = context and context.wornWings and context.wornWings()
+				local maxRise = wings and context.Items[wings] and context.Items[wings].doubleJump and 3 or 2
+				for up = 1, maxRise do
+					local ny = cy - up
+					local clear = true
+					for ry = ny, cy - 1 do
+						if isSolid(cx, ry) and not isPlatform(cx, ry) then clear = false; break end
+					end
+					if clear then
+						for _, dx in ipairs({-1, 1}) do
+							local nx = cx + dx
+								if canStand(nx, ny) then
+								push(cx, cy, cc, nx, ny, 4 + up, "ledgeJump")
+							end
+						end
+					end
+				end
+			end
+
 			-- Lantai penuh punya langit-langit tepat di atas pemain. Naik lewat
 			-- celah tepi: keluar sedikit, lompat di poros, lalu masuk lagi.
-			if Path.canJump ~= false and cy >= 2 then
+			local takeoffId = W.fg[cy] and W.fg[cy][cx]
+			local takeoffDef = Bind.context and Bind.context.Items and Bind.context.Items[takeoffId]
+			if Path.canJump ~= false and cy >= 2 and not (takeoffDef and takeoffDef.entrance) then
 				for _, dir in ipairs({ -1, 1 }) do
 					local shaftX = cx + dir
 					-- Poros kanan ada di data tile, tetapi batas fisik world
@@ -3721,6 +3761,40 @@ local function pathStep(cx, cy, step, aliveFn)
 		Move.release()
 		return landed()
 	end
+	if step.kind == "ledgeJump" then
+		if not Move.walkTo(cx + 0.5, {timeout = 3, tol = 0.1, recover = false, alive = aliveFn}) then return false end
+		Move.release()
+		if not aliveFn() or not Move.jump() then return false end
+		local deadline = os.clock() + 2
+		local airborne, cleared, airUsed = false, false, false
+		while aliveFn() and os.clock() < deadline do
+			local s = Bind.state()
+			if not s then break end
+			if not s.grounded then airborne = true end
+			if airborne and s.y <= step.y + 0.995 then cleared = true; break end
+			if airborne and not s.grounded and not airUsed and (s.vy or -20)>=-4 then
+				airUsed=true;Move.airJump()
+			end
+			if airborne and s.grounded then break end
+			task.wait(0.01)
+		end
+		if not cleared then Move.release(); return false end
+		local key = step.x > cx and KeyRight or KeyLeft
+		Move.hold(key)
+		deadline = os.clock() + 2
+		while aliveFn() and os.clock() < deadline do
+			local s = Bind.state()
+			if not s then break end
+			if math.abs(s.x - (step.x + 0.5)) < 0.15 then Move.release() end
+			if s.grounded then
+				Move.release()
+				return landed()
+			end
+			task.wait(0.01)
+		end
+		Move.release()
+		return false
+	end
 	if step.kind == "edgeJump" then
 		local outward = step.shaftX < cx and KeyLeft or KeyRight
 		local inward = step.shaftX < cx and KeyRight or KeyLeft
@@ -3794,7 +3868,7 @@ local function pathStep(cx, cy, step, aliveFn)
 				if not row then
 					break
 				end
-				if row[cx] == 102 then
+				if Bind.isPlatformId(row[cx]) then
 					platformAbove = true
 					break
 				end
@@ -3806,7 +3880,7 @@ local function pathStep(cx, cy, step, aliveFn)
 		-- Platform tepi harus dilompati dekat sisi poros, karena dinding
 		-- lantai atas tepat di sampingnya menahan tubuh bila terlalu tengah.
 		local center = cx + 0.5
-		if not platformAbove and W and W.fg and W.fg[cy + 1] and W.fg[cy + 1][cx] == 102 then
+		if not platformAbove and W and W.fg and W.fg[cy + 1] and Bind.isPlatformId(W.fg[cy + 1][cx]) then
 			if Bind.solid(cx + 1, cy - 1) then
 				center = cx + 0.12
 			elseif Bind.solid(cx - 1, cy - 1) then
@@ -3928,10 +4002,15 @@ local function pathStep(cx, cy, step, aliveFn)
 			if tookOff then
 				local deadline = os.clock() + math.min(5.5, 1.6 * Move.frameScale())
 				local settled = false
+				local airUsed = false
 				while aliveFn() and os.clock() < deadline do
 					local s = Bind.state()
 					if not s then
 						break
+					end
+					if not airUsed and not s.grounded and s.y > step.y + 0.9 and (s.vy or -20) >= -4 then
+						airUsed = true
+						Move.airJump()
 					end
 					if not platformAbove and math.abs(s.x - (step.x + 0.5)) <= 0.30 then
 						Move.release()
@@ -10244,7 +10323,7 @@ do
 	local HttpService = game:GetService("HttpService")
 	local Clone = { running = false, scanning = false, gen = 0, status = "Belum ada desain.",
 		target = "", filename = "HumanHub/CloneWorld/latest.json", replaceOccupied = false,
-		mapping = {}, snapshot = nil, pending = nil, completedMeta = {}, syncing = false }
+		mapping = {}, snapshot = nil, pending = nil, completedMeta = {}, syncing = false, manualMovement = true }
 	Hub.clone = Clone
 	-- CLONE MODEL START: no remotes, movement, or inventory mutation.
 	local natural = { [2] = true, [4] = true, [10] = true, [14] = true }
@@ -10661,28 +10740,54 @@ do
 		return true
 	end
 	function Clone.stop(message)
-		Clone.running, Clone.scanning = false, false; Clone.gen += 1
-		Move.stop()
+		Clone.running, Clone.scanning, Clone.cleanupOnly = false, false, false; Clone.gen += 1
+		if not Clone.manualMovement then Move.stop() end
 		Clone.syncing = true
 		if runToggle and runToggle.Set then pcall(runToggle.Set, runToggle, false, false) end
 		Clone.syncing = false
 		if message then say(message) end
 	end
 	local function allowed(W, x, y)
+		Clone.nativeThread()
 		if W.lock ~= nil and not worldAuthority(W, Players.LocalPlayer.UserId) then return false end
 		local ok, result = pcall(W.areas.mayBuild, W.lock, x, y)
+		if not ok then Clone.lastPermissionError=tostring(result) end
 		return ok and result == true
 	end
 	local function inReach(x, y)
 		local c = Bind.context
 		return c and type(c.inReach) == "function" and c.inReach(x, y) == true
 	end
-	local function standFor(W, t, distances)
+	local function standFor(W, t, distances, targetId, maxRange)
 		local best
-		for y = math.max(0, t.y - 2), math.min(W.h - 2, t.y + 2) do
-			for x = math.max(0, t.x - 2), math.min(W.w - 1, t.x + 2) do
+		local context = Bind.context
+		local range = context and context.invUI and context.invUI.buildRange and context.invUI.buildRange() or 2.5
+		if maxRange then range = math.min(range, maxRange) end
+		local radius = math.ceil(range) + 1
+		local height = context and context.H or 1
+		for y = math.max(0, t.y - radius), math.min(W.h - 2, t.y + radius) do
+			for x = math.max(0, t.x - radius), math.min(W.w - 1, t.x + radius) do
 				local cost = distances and distances[keyOf(x, y)]
-				if cost and Path.standable(x, y) and (x - t.x)^2 + (y - t.y)^2 <= 4
+				if not cost or math.abs(x-t.x)>range or math.abs(t.y+0.5-(y+1-height/2))>range
+					or not Path.standable(x,y) then continue end
+				local visible = true
+				if cost and W.needsWay and W.needsWay(context.Items[targetId or t.id]) then
+					if context.Shared then
+						visible = require(context.Shared.AreaLock).wayOpen(x,math.floor(y+1-height/2),t.x,t.y,function(px,py)
+							return px>=0 and px<W.w and py>=0 and py<W.h and ((px==t.x and py==t.y) or not Bind.solid(px,py))
+						end)
+					else
+					local steps = math.ceil(math.max(math.abs(x - t.x), math.abs(y - t.y)) * 8)
+					for step = 1, steps - 1 do
+						local k = step / steps
+						local px = math.floor(x + 0.5 + (t.x - x) * k)
+						local py = math.floor(y + 1 - height / 2 + (t.y + 0.5 - (y + 1 - height / 2)) * k)
+						if (px ~= t.x or py ~= t.y) and Bind.solid(px, py) then visible = false; break end
+					end
+					end
+				end
+				if cost and visible and Path.standable(x, y) and math.abs(x - t.x) <= range
+					and math.abs(t.y + 0.5 - (y + 1 - height / 2)) <= range
 					and not (x == t.x and y == t.y and t.layer == "fg") then
 					if not best or cost < best.cost then best = { x = x, y = y, cost = cost } end
 				end
@@ -10718,25 +10823,42 @@ do
 				local p = Clone.plan(s, Clone.mapping, W, counts, items)
 				Clone.refresh(counts)
 				if p.error then error(p.error, 0) end
-				if p.missing > 0 then error("Kurang " .. p.missing .. " barang. Isi inventory atau pilih pengganti, lalu mulai lagi.", 0) end
-				if p.protected > 0 then error("Ada " .. p.protected .. " tile desain bertabrakan dengan Main Door/Bedrock/lock. Siapkan lokasi tujuan dahulu.", 0) end
-				if p.conflicts > 0 and not Clone.replaceOccupied then error("Ada " .. p.conflicts .. " tile desain yang masih terisi. Aktifkan bersihkan tile desain atau kosongkan dahulu.", 0) end
+				if not Clone.cleanupOnly and p.missing > 0 then error("Kurang " .. p.missing .. " barang. Isi inventory atau pilih pengganti, lalu mulai lagi.", 0) end
+				if not Clone.cleanupOnly and p.protected > 0 then error("Ada " .. p.protected .. " tile desain bertabrakan dengan Main Door/Bedrock/lock. Siapkan lokasi tujuan dahulu.", 0) end
+				if not Clone.cleanupOnly and p.conflicts > 0 and not Clone.replaceOccupied then error("Ada " .. p.conflicts .. " tile desain yang masih terisi. Aktifkan bersihkan tile desain atau kosongkan dahulu.", 0) end
 				local pending = {}
-				for _, t in ipairs(p.layout.tiles) do
+				for _, t in ipairs(Clone.cleanupOnly and {} or p.layout.tiles) do
 					local id = Clone.mapping[tostring(t.id)] or t.id
 					if not Clone.matches(W, t, id) then pending[#pending + 1] = { tile = t, id = id } end
 				end
 				local placed, metaDone = 0, 0
+				Clone.scaffolds = {}
+				local scaffoldFile = "HumanHub/CloneWorld/scaffolds-" .. name .. ".json"
+				pcall(function()
+					for _, t in ipairs(HttpService:JSONDecode(readfile(scaffoldFile))) do
+						if int(t.x,0,W.w-1) and int(t.y,0,W.h-1) and at(W,"fg",t.x,t.y)==2 then table.insert(Clone.scaffolds,t) end
+					end
+				end)
+				local function saveScaffolds()
+					writefile(scaffoldFile, HttpService:JSONEncode(Clone.scaffolds))
+				end
+
 				Path.clearEdges()
 				while #pending > 0 and alive() do
+					Clone.nativeThread()
 					state = Bind.state()
-					if not state or state.dead or not state.grounded then error("Karakter belum siap/berdiri. Lanjutkan setelah siap.", 0) end
-					local distances = Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
+					if not state or state.dead or not state.grounded then
+						if Clone.manualMovement then task.wait(.15);continue end
+						error("Karakter belum siap/berdiri. Lanjutkan setelah siap.", 0)
+					end
+					local distances = Clone.manualMovement and {[keyOf(math.floor(state.x),math.floor(state.y-.0001))]=0}
+						or Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
 					local best, index, rank
 					for n, taskItem in ipairs(pending) do
 						local t, id = taskItem.tile, taskItem.id
+						if Clone.manualMovement and (not inReach(t.x,t.y) or (W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x,t.y))) then continue end
 						if allowed(W, t.x, t.y) then
-							local stand = standFor(W, t, distances)
+							local stand = standFor(W, t, distances, id)
 							local priority = t.layer == "bg" and 0 or (items[id].solid == true and 2 or 1)
 							if stand and (not best or priority < rank or (priority == rank and stand.cost < best.cost)) then
 								best, index, rank = stand, n, priority
@@ -10744,12 +10866,21 @@ do
 						end
 						if n % 200 == 0 then task.wait(); if not alive() then error("Pembangunan dijeda.", 0) end end
 					end
-					if not best then error(#pending .. " tile tersisa belum terjangkau/izin area ditolak. Buka jalur lalu mulai lagi.", 0) end
+					if not best then
+						if Clone.manualMovement then say("Gerak manual: arahkan karakter ke bagian desain yang belum terpasang | sisa "..#pending);task.wait(.2);continue end
+						local nodes=0;for _ in pairs(distances or {})do nodes+=1 end
+						Clone.noRoute={nodes=nodes,x=state.x,y=state.y,range=Bind.context.invUI.buildRange(),permission=Clone.lastPermissionError}
+						Path.clearEdges()
+						error(#pending .. " tile tersisa belum terjangkau. Jalur melalui blok/platform desain belum terbuka.", 0)
+					end
 					local taskItem = pending[index]
 					local t, id = taskItem.tile, taskItem.id
 					say(string.format("Membangun %s (%s %d,%d) | %d tersisa", items[id].name, t.layer, t.x, t.y, #pending))
-					if not Path.moveTo(best.x, best.y, alive) then error("Jalur menuju tile " .. t.x .. "," .. t.y .. " gagal. Buka jalur dan lanjutkan.", 0) end
-					Move.release()
+					if not Clone.manualMovement then
+						if not Path.moveTo(best.x, best.y, alive) then error("Jalur menuju tile " .. t.x .. "," .. t.y .. " gagal. Buka jalur dan lanjutkan.", 0) end
+						Move.release()
+					end
+					if Clone.manualMovement and (not inReach(t.x,t.y) or not Bind.state().grounded) then task.wait(.1);continue end
 					if not alive() or not allowed(W, t.x, t.y) or not inReach(t.x, t.y) then error("Posisi/izin berubah sebelum pemasangan.", 0) end
 					if (counts[id] or 0) < 1 then error(items[id].name .. " habis. Isi ulang lalu lanjutkan.", 0) end
 					-- Native hit always hits foreground first. Never remove unrelated
@@ -10782,7 +10913,7 @@ do
 					table.remove(pending, index)
 				end
 				-- Door/sign configured after construction so final routes are available.
-				for _, t in ipairs(p.layout.tiles) do
+				for _, t in ipairs((Clone.cleanupOnly or Clone.manualMovement) and {} or p.layout.tiles) do
 					if not alive() then error("Pembangunan dijeda.", 0) end
 					local id = Clone.mapping[tostring(t.id)] or t.id
 					local remote, payload = Clone.payload(t, id, items, s.source, name)
@@ -10817,9 +10948,36 @@ do
 						Clone.completedMeta[metaKey] = true; metaDone += 1
 					end
 				end
+				-- Remove only confirmed temporary Dirt recorded by this builder.
+				table.sort(Clone.scaffolds,function(a,b)return a.y<b.y end)
+				while not Clone.manualMovement and #Clone.scaffolds>0 do
+					state=Bind.state()
+					local d=Path.explore(math.floor(state.x),math.floor(state.y-.0001),6000)
+					local index,stand
+					local punchRange=Bind.context.invUI and Bind.context.invUI.punchRange and Bind.context.invUI.punchRange() or 2.5
+					for n,t in ipairs(Clone.scaffolds) do
+						if at(W,"fg",t.x,t.y)~=2 then index=n;break end
+						local candidate=standFor(W,{x=t.x,y=t.y,id=2,layer="fg"},d,2,punchRange)
+						if candidate and (not stand or candidate.cost<stand.cost) then index,stand=n,candidate end
+					end
+					if not index then error("Masih ada Dirt sementara yang belum terjangkau dari desain.",0) end
+					local t=Clone.scaffolds[index]
+					if at(W,"fg",t.x,t.y)==2 then
+						if not stand or not Path.moveTo(stand.x,stand.y,alive) or not allowed(W,t.x,t.y) then error("Desain terpasang; pijakan sementara belum terjangkau untuk dibersihkan.",0) end
+						Move.release();say("Membersihkan Dirt sementara "..t.x..","..t.y.." | sisa "..#Clone.scaffolds)
+						for _=1,20 do
+							if not alive() then error("Pembersihan dijeda.",0) end
+							if at(W,"fg",t.x,t.y)~=2 then break end
+							if not Bind.context.inReach(t.x,t.y,punchRange) then error("Pijakan di luar jangkauan pukul gear.",0) end
+							Dig.punch(t.x,t.y,false,true,false,false,alive);task.wait(.08)
+						end
+						if at(W,"fg",t.x,t.y)==2 then error("Pijakan sementara belum bersih.",0) end
+					end
+					table.remove(Clone.scaffolds,index);saveScaffolds()
+				end
 				Clone.refresh(counts)
 				if not alive() then error("Pembangunan dijeda.", 0) end
-				Clone.stop(string.format("Clone selesai di %s: %d blok dipasang, %d isi disalin. %d isi dilewatkan karena jenis pengganti berbeda.", name, placed, metaDone, p.metadataSkipped))
+				Clone.stop(Clone.manualMovement and "Semua blok desain terpasang. Isi door/sign dan sisa Dirt belum diproses pada mode manual." or (Clone.cleanupOnly and "Dirt sementara sudah bersih; lanjutkan pembangunan desain." or string.format("Clone selesai di %s: %d blok dipasang, %d isi disalin. %d isi dilewatkan karena jenis pengganti berbeda.", name, placed, metaDone, p.metadataSkipped)))
 			end, function(reason) return tostring(reason) .. "\n" .. debug.traceback() end)
 			if not ok then Clone.lastError = err; log("Clone World: " .. tostring(err)) end
 			if Clone.gen == gen then Clone.stop(ok and "Clone selesai." or ("Clone dijeda: " .. tostring(err):match("^[^\n]+"))) end
@@ -10908,8 +11066,14 @@ do
 	buildSec:Toggle({ Title = "Bersihkan tile desain yang berbeda", Value = false,
 		Desc = "Hanya membersihkan penghalang tepat di koordinat yang akan dipasang. Lock, Main Door, Bedrock, dan tile di luar desain dipertahankan.",
 		Callback = function(on) if not Clone.running then Clone.replaceOccupied = on == true end end })
+	buildSec:Toggle({ Title = "Gerak Manual + Auto Place", Value = true,
+		Desc = "Kamu mengarahkan karakter. Script memasang blok sesuai desain dalam jangkauan gear, menunggu saat jauh, dan tidak menggerakkan karakter atau menambah Dirt.",
+		Callback = function(on)
+			if Clone.running then Clone.stop("Mode gerak berubah; aktifkan Mulai / lanjut lagi.") end
+			Clone.manualMovement = on == true
+		end })
 	runToggle = buildSec:Toggle({ Title = "Mulai / lanjut Clone World", Value = false,
-		Desc = "Masuk ke world tujuan dahulu. Semua kebutuhan harus cukup. Jika dijeda, tile yang sudah sesuai tidak dipasang ulang. Jalur berjalan harus tersedia.",
+		Desc = "Jangkauan mengikuti gear yang dipakai, termasuk Ring of Range. Gunakan blok dan platform desain sebagai pijakan; tidak memasang Dirt tambahan. Tile yang sudah sesuai tidak dipasang ulang saat dilanjutkan.",
 		Callback = function(on)
 			if Clone.syncing then return end
 			if on then if not Clone.start() then Clone.syncing = true; pcall(runToggle.Set, runToggle, false, false); Clone.syncing = false end

@@ -116,6 +116,26 @@ distances=Path.explore(5,15,6000)
 assert(distances[keyOf(5,3)], "one-way platform staircase remains traversable upward")
 print("PASS upward platform staircase")
 
+reset(10,12)
+floor(9,0,9);floor(7,4,6)
+Path.clearEdges()
+distances,parents=Path.explore(3,8,6000)
+assert(distances[keyOf(4,6)] and parents[keyOf(4,6)].kind=="ledgeJump")
+W.fg[6][3]=2;W.fg[6][7]=2
+distances=Path.explore(3,8,6000)
+assert(not distances[keyOf(4,6)],"closed shaft cannot jump through the ledge")
+print("PASS open-column ledge jumps and blocked shaft rejection")
+
+-- All platform definitions are usable, not only Wooden Platform 102.
+reset(12,20)
+Bind.context={Items={[3572]={platform=true}}}
+for y=4,16,3 do floor(y,2,9); W.fg[y][1]=3572 end
+Path.clearEdges()
+distances=Path.explore(5,15,6000)
+assert(Path.standable(1,3) and distances[keyOf(5,3)], "Cave Platform staircase must be traversable")
+Bind.context=nil
+print("PASS Cave Platform and generic platform support")
+
 -- A route failure while approaching another floor must not hide the same
 -- tree for a minute once the player is beside it on an open row.
 reset(12,10)
@@ -152,7 +172,7 @@ program = "\n".join([
     prelude,
     extract("local Path =", "-- Riwayat singkat langkah gerak"),
     extract("local function edgeBlocked(", "function Path.probeJump("),
-    extract("function Path.standable(", "function Path.reconstruct("),
+    extract("function Bind.isPlatformId(", "function Path.reconstruct("),
     extract("local function factoryTarget(", "local function factoryWork("),
     cases,
 ])

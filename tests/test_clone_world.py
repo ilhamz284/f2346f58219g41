@@ -206,8 +206,11 @@ local function environment()
     env.Hub=h;env.Window={Tab=function()return container end}
     env.Players={LocalPlayer={UserId=1}}
     env.game={GetService=function()return {JSONEncode=function()return "json"end,
-        JSONDecode=function()return {design=h.clone.snapshot,mapping={},target="TARGET"}end}end}
-    env.readfile=function()return "json"end
+        JSONDecode=function(_,value)
+            if value:find("scaffolds-",1,true)then return env.records or {}end
+            return {design=h.clone.snapshot,mapping={},target="TARGET"}
+        end}end}
+    env.readfile=function(path)return path end
     env.getgenv=function()return {}end
     env.writefile=function()end
     env.log=function()end
@@ -220,7 +223,7 @@ local function environment()
     local state={active=true,grounded=true,x=1.5,y=3}
     local localN=10
     local inv={slots={{id=100,n=10}},select=function()end,remove=function(_,_,n)localN-=n end}
-    env.Bind={W=W,inv=inv,context={Items=items,inReach=function()return true end},resolve=function()end,state=function()return state end}
+    env.Bind={W=W,inv=inv,solid=function()return false end,context={Items=items,inReach=function()return true end},resolve=function()end,state=function()return state end}
     env.findItemDB=function()return items end
     env.worldPickerVisible=function()return false end
     env.worldAuthority=function(w)return w.lock and w.lock.owner==1 end
@@ -234,15 +237,15 @@ local function environment()
         places+=1;W[layer][y][x]=id
         if not env.reject then serverN-=1 end
     end
-    env.keyOf=function(x,y)return y*8+x end
+    env.keyOf=function(x,y)return y*1000+x end
     env.Path={clearEdges=function()end,explore=function()
-        local d={};for y=0,4 do for x=0,7 do d[y*8+x]=1 end end;return d
+        local d={};for y=0,4 do for x=0,7 do d[y*1000+x]=1 end end;return d
     end,standable=function()return true end,moveTo=function()return true end}
     env.Clear={work=function(_,t,alive,layerAt)
         clears+=1;W[layerAt(W,t.x,t.y)][t.y][t.x]=0;return true
     end}
     local chunk=assert(loadstring(SECTION));setfenv(chunk,env);chunk()
-    local c=h.clone;c.target="TARGET"
+    local c=h.clone;c.target="TARGET";c.manualMovement=false
     c.snapshot=c.capture((function()local w=world();w.fg[2][2]=100;return w end)(),items,true)
     local function drain(limit)
         for _=1,limit or 1000 do
@@ -258,6 +261,43 @@ local function environment()
         for _,thread in ipairs(queued)do if coroutine.status(thread)~="dead" then local ok,err=coroutine.resume(thread);assert(ok,err)end end
     end,counts=function()return places,edits,clears end,stock=function(n)serverN=n end}
 end
+test("native Ring of Range expands candidate positions beyond two tiles",function()
+    for _,range in ipairs({2.5,5.5})do
+        local e=environment();e.c.snapshot.tiles[1].x=5
+        e.env.Bind.context.invUI={buildRange=function()return range end}
+        e.env.Path.explore=function()return {[2000]=0}end
+        e.c.start();e.drain()
+        assert(e.counts()==(range==5.5 and 1 or 0))
+    end
+end)
+test("manual auto place never calls movement or path search and waits outside reach",function()
+    local e=environment();e.c.manualMovement=true
+    e.env.Path.moveTo=function()error("manual mode moved")end
+    e.env.Path.explore=function()error("manual mode searched paths")end
+    e.env.Move.release=function()error("manual mode released user input")end
+    e.env.Move.stop=function()error("manual mode stopped user input")end
+    e.env.Bind.context.inReach=function()return false end
+    e.c.start();e.step();e.step();e.step()
+    assert(e.c.running and e.counts()==0)
+    e.env.Bind.context.inReach=function()return true end
+    e.drain()
+    assert(not e.c.running and e.counts()==1 and e.c.status:find("Semua blok desain"))
+end)
+test("unreachable design never adds new Dirt even when inventory has Dirt",function()
+    local e=environment();e.c.snapshot.tiles[1].x=1;e.c.snapshot.tiles[1].y=0
+    e.W.call=function()return {slots={{100,10},{2,48}}}end
+    e.env.Path.explore=function()return {[4000]=0}end
+    e.c.start();e.drain()
+    assert(e.counts()==0 and not e.c.running and #e.c.scaffolds==0)
+end)
+test("cleanup removes only recorded Dirt, leaving natural Dirt and incomplete design intact",function()
+    local e=environment();e.env.records={{x=0,y=2}}
+    e.W.fg[2][0]=2;e.W.fg[2][6]=2
+    e.env.Dig.punch=function(x,y)assert(x==0 and y==2);e.W.fg[y][x]=0 end
+    e.c.cleanupOnly=true;e.c.start();e.drain()
+    assert(e.W.fg[2][0]==0 and e.W.fg[2][6]==2 and e.counts()==0 and #e.c.scaffolds==0)
+    assert(e.c.status:find("bersih") and not e.c.status:find("Clone selesai"))
+end)
 test("worker refuses source world and wrong destination without writes",function()
     for _,name in ipairs({"SOURCE","OTHER"})do local e=environment();e.W.name=name;e.c.start();e.drain();assert(e.counts()==0 and not e.c.running)end
 end)
