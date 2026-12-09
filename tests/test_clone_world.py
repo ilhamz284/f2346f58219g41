@@ -215,6 +215,7 @@ local function environment()
     env.writefile=function()end
     env.log=function()end
     local clock=0
+    env.placeTimes={}
     env.os={time=os.time,clock=function()return clock end}
     env.task={spawn=function(fn)table.insert(queued,coroutine.create(fn))end,
         wait=function(t)clock+=t or .01;coroutine.yield()end}
@@ -236,6 +237,7 @@ local function environment()
     env.Bind.setTile=function(layer,x,y,id,localOnly,flip,sendOnly)
         if localOnly then W[layer][y][x]=id;return end
         assert(sendOnly==true,"builder must wait for server echo instead of updating tiles optimistically")
+        table.insert(env.placeTimes,clock)
         places+=1
         if not env.reject then if not env.noEcho then W[layer][y][x]=id end;serverN-=1 end
     end
@@ -284,6 +286,24 @@ test("manual auto place never calls movement or path search and waits outside re
     e.env.Bind.context.inReach=function()return true end
     e.drain()
     assert(not e.c.running and e.counts()==1 and e.c.status:find("Semua blok desain"))
+end)
+test("placement respects native action cooldown and Stop while waiting",function()
+    local e=environment();e.c.manualMovement=true;e.W.actAt=1
+    e.c.start();e.drain()
+    assert(e.counts()==1 and e.env.placeTimes[1]>=1.015)
+    e=environment();e.c.manualMovement=true;e.W.actAt=20
+    e.c.start();for _=1,5 do e.step()end
+    e.c.stop("manual");e.drain()
+    assert(e.counts()==0)
+end)
+test("moving away during action cooldown postpones rather than placing out of reach",function()
+    local e=environment();e.c.manualMovement=true;e.W.actAt=.3
+    e.c.start();for _=1,4 do e.step()end
+    e.env.Bind.context.inReach=function()return false end
+    for _=1,40 do e.step()end
+    assert(e.counts()==0 and e.c.running)
+    e.env.Bind.context.inReach=function()return true end;e.drain()
+    assert(e.counts()==1)
 end)
 test("unreachable design never adds new Dirt even when inventory has Dirt",function()
     local e=environment();e.c.snapshot.tiles[1].x=1;e.c.snapshot.tiles[1].y=0

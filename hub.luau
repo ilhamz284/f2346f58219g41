@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.176",
+	version = "0.4.177",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10564,7 +10564,10 @@ do
 	local function say(message)
 		if Clone.status == message then return end
 		Clone.status = message
-		if not Hub.dead then Clone.nativeThread(); pcall(status.SetDesc, status, message) end
+		if not Hub.dead and os.clock() >= (Clone.nextStatusAt or 0) then
+			Clone.nextStatusAt=os.clock()+.3
+			Clone.nativeThread(); pcall(status.SetDesc, status, message)
+		end
 	end
 	local function busy()
 		return Farm.running or PNB.running or Factory.running or Factory.starting or Surgery.running
@@ -10746,7 +10749,7 @@ do
 		Clone.syncing = true
 		if runToggle and runToggle.Set then pcall(runToggle.Set, runToggle, false, false) end
 		Clone.syncing = false
-		if message then say(message) end
+		if message then Clone.nextStatusAt=0;say(message) end
 	end
 	local function allowed(W, x, y)
 		Clone.nativeThread()
@@ -10860,7 +10863,8 @@ do
 						if (taskItem.retryAt or 0)>os.clock() then continue end
 						if Clone.manualMovement and (not inReach(t.x,t.y) or (W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x,t.y))) then continue end
 						if allowed(W, t.x, t.y) then
-							local stand = standFor(W, t, distances, id)
+							local stand = Clone.manualMovement and {cost=0,x=math.floor(state.x),y=math.floor(state.y-.0001)}
+								or standFor(W, t, distances, id)
 							local priority = t.layer == "bg" and 0 or (items[id].solid == true and 2 or 1)
 							if stand and (not best or priority < rank or (priority == rank and stand.cost < best.cost)) then
 								best, index, rank = stand, n, priority
@@ -10901,6 +10905,12 @@ do
 					if at(W, t.layer, t.x, t.y) ~= id then
 						if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 then error("Foreground menghalangi background; siapkan tile dahulu.", 0) end
 						if W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x, t.y) then error("Jalur pemasangan terhalang.", 0) end
+						-- Respect the native action clock instead of adding a fixed
+						-- 350 ms pause after every tile regardless of network speed.
+						while alive() and os.clock() < (tonumber(W.actAt) or 0)+.015 do task.wait(.02) end
+						if not alive() then error("Pemasangan dijeda.",0) end
+						if Clone.manualMovement and (not inReach(t.x,t.y) or not Bind.state().grounded
+							or (W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x,t.y))) then task.wait(.05);continue end
 						pcall(inv.select, inv, id)
 						local before = counts[id] or 0
 						local localBefore=type(inv.count)=="function" and inv:count(id) or nil
@@ -10908,11 +10918,11 @@ do
 						-- the server echo may make this tile count as installed.
 						Bind.setTile(t.layer, t.x, t.y, id, false, t.flip == true, true)
 						inv:remove(id, 1)
-						task.wait(0.35)
+						task.wait(0.15)
 						counts = inventory(W, alive)
 						for _=1,3 do
 							if (counts[id] or 0)==before-1 then break end
-							task.wait(.35);counts=inventory(W,alive)
+							task.wait(.2);counts=inventory(W,alive)
 						end
 						-- The origin client does not always receive its own tile echo.
 						-- Apply the native visual update only after the server consumed
