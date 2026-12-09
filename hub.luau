@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.172",
+	version = "0.4.173",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10260,10 +10260,47 @@ do
 			and not Dig.protectedIds[id] and not d.lock and not d.area and not d.unbreakable
 			and ((d.background == true and layer == "bg") or (d.background ~= true and layer == "fg"))
 	end
+	function Clone.mainDoor(W)
+		local found
+		for y = 0, W.h - 1 do
+			for x = 0, W.w - 1 do
+				if at(W, "fg", x, y) == 6 then
+					if found then return nil, "Main Door lebih dari satu." end
+					found = { x = x, y = y }
+				end
+			end
+		end
+		return found, "Main Door belum ditemukan."
+	end
+	function Clone.mainDoorArea(W)
+		local door = Clone.mainDoor(W)
+		if not door or not W.areas or type(W.areas.holder) ~= "function" then return nil end
+		local area
+		-- Main Door is fixed, so native AreaLock.tiles omits it. Inspect the
+		-- actual holder of the four touching tiles, never a distance rectangle.
+		for _, delta in ipairs({ {0,0}, {-1,0}, {1,0}, {0,-1}, {0,1} }) do
+			local holder = W.areas.holder(door.x + delta[1], door.y + delta[2])
+			if holder and at(W, "fg", holder.x, holder.y) == 206 then
+				if area and (area.x ~= holder.x or area.y ~= holder.y) then
+					error("Lebih dari satu Huge Lock menyentuh Main Door; rapikan area sumber sebelum scan.", 0)
+				end
+				area = holder
+			end
+		end
+		if not area then return nil end
+		if type(area.tiles) ~= "table" then error("Daftar tile Huge Lock belum siap.", 0) end
+		local result = { doorX = door.x, doorY = door.y, lockX = area.x, lockY = area.y, lockId = 206, cells = {} }
+		for _, cell in ipairs(area.tiles) do
+			if not int(cell, 0, W.w * W.h - 1) then error("Koordinat area Huge Lock tidak valid.", 0) end
+			local holder = W.areas.holder(cell % W.w, math.floor(cell / W.w))
+			if holder and holder.x == area.x and holder.y == area.y then table.insert(result.cells, cell) end
+		end
+		return result
+	end
 	function Clone.capture(W, items, owner, yieldCheck)
-		local s = { schema = "humanhub-world-design", version = 1, source = W.name,
+		local s = { schema = "humanhub-world-design", version = 2, source = W.name,
 			width = W.w, height = W.h, capturedAt = os.time(), ownerMetadata = owner == true,
-			tiles = {}, ignored = 0, metadataUnavailable = 0 }
+			tiles = {}, ignored = 0, metadataUnavailable = 0, mainDoorArea = Clone.mainDoorArea(W) }
 		for y = 0, W.h - 1 do
 			for x = 0, W.w - 1 do
 				for _, layer in ipairs({ "bg", "fg" }) do
@@ -10286,10 +10323,31 @@ do
 	end
 	function Clone.validate(s, mapping, items)
 		if type(items) ~= "table" or type(mapping) ~= "table" then return false, "Data item/pengganti belum valid." end
-		if type(s) ~= "table" or s.schema ~= "humanhub-world-design" or s.version ~= 1
+		if type(s) == "table" and s.schema == "humanhub-world-design" and s.version == 1 then
+			return false, "Desain versi lama belum menyimpan area Main Door. Scan ulang di world sumber."
+		end
+		if type(s) ~= "table" or s.schema ~= "humanhub-world-design" or s.version ~= 2
 			or type(s.source) ~= "string" or not s.source:match("^[A-Z0-9]+$") or #s.source > 24
 			or not int(s.width, 1, 200) or not int(s.height, 1, 200) or type(s.tiles) ~= "table"
 			or #s.tiles > s.width * s.height * 2 then return false, "Format desain tidak valid." end
+		local anchor = s.mainDoorArea
+		if anchor ~= nil then
+			if type(anchor) ~= "table" or anchor.lockId ~= 206 or not int(anchor.doorX, 0, s.width - 1)
+				or not int(anchor.doorY, 0, s.height - 1) or not int(anchor.lockX, 0, s.width - 1)
+				or not int(anchor.lockY, 0, s.height - 1) or type(anchor.cells) ~= "table"
+				or #anchor.cells < 1 or #anchor.cells > s.width * s.height then return false, "Area Huge Lock Main Door tidak valid." end
+			local cells = {}
+			for _, cell in ipairs(anchor.cells) do
+				if not int(cell, 0, s.width * s.height - 1) or cells[cell] then return false, "Tile area Huge Lock tidak valid." end
+				cells[cell] = true
+			end
+			local touches = false
+			for _, delta in ipairs({ {0,0}, {-1,0}, {1,0}, {0,-1}, {0,1} }) do
+				local x, y = anchor.doorX + delta[1], anchor.doorY + delta[2]
+				if x >= 0 and x < s.width and y >= 0 and y < s.height and cells[y * s.width + x] then touches = true end
+			end
+			if not touches or not cells[anchor.lockY * s.width + anchor.lockX] then return false, "Huge Lock tidak menyentuh Main Door sumber." end
+		end
 		local seen, sourceIds = {}, {}
 		for _, t in ipairs(s.tiles) do
 			if type(t) ~= "table" or not int(t.x, 0, s.width - 1) or not int(t.y, 0, s.height - 1)
@@ -10353,11 +10411,42 @@ do
 		end
 		return "EditDoor", data
 	end
+	function Clone.layout(s, W)
+		local layout = { tiles = {}, shifted = 0, dx = 0, dy = 0 }
+		local cells = {}
+		if s.mainDoorArea then
+			for _, cell in ipairs(s.mainDoorArea.cells) do cells[cell] = true end
+			if W then
+				local door, reason = Clone.mainDoor(W)
+				if not door then return nil, reason .. " Tidak bisa menyesuaikan area Huge Lock." end
+				layout.dx, layout.dy = door.x - s.mainDoorArea.doorX, door.y - s.mainDoorArea.doorY
+			end
+		end
+		local occupied = {}
+		for _, original in ipairs(s.tiles) do
+			local t = table.clone(original)
+			if cells[original.y * s.width + original.x] then
+				t.x, t.y = t.x + layout.dx, t.y + layout.dy
+				layout.shifted += 1
+			end
+			if W and (t.x < 0 or t.x >= W.w or t.y < 0 or t.y >= W.h) then
+				return nil, "Area Main Door bergeser keluar batas world tujuan. Desain perlu disesuaikan."
+			end
+			local key = t.layer .. ":" .. t.y .. ":" .. t.x
+			if occupied[key] then return nil, "Area Main Door bertabrakan dengan desain tetap di " .. t.x .. "," .. t.y .. "." end
+			occupied[key] = true
+			table.insert(layout.tiles, t)
+		end
+		return layout
+	end
 	function Clone.plan(s, mapping, W, counts, items)
 		local p = { rows = {}, tasks = {}, matched = 0, conflicts = 0, protected = 0, missing = 0,
 			metadataSkipped = 0, total = #s.tiles }
+		local layout, reason = Clone.layout(s, W)
+		if not layout then p.error = reason; return p end
+		p.layout = layout
 		local rows = {}
-		for _, t in ipairs(s.tiles) do
+		for _, t in ipairs(layout.tiles) do
 			local id = mapping[tostring(t.id)] or t.id
 			local r = rows[id]
 			if not r then
@@ -10385,7 +10474,7 @@ do
 	local tab = Window:Tab({ Title = "Clone World", Icon = "copy" })
 	Hub.ui.cloneTab = tab
 	local scanSec = tab:Section({ Title = "1. Simpan world sumber", Opened = true })
-	scanSec:Paragraph({ Title = "Desain dan isi door/sign", Desc = "Salin foreground, background, dan arah blok pada koordinat aslinya. Dirt, Cave Background, Rock, Lava, semua pohon, Main Door, Bedrock, dan lock dilewatkan. Isi sign/door/path/gateway disalin jika kamu owner sumber. Isi vend atau Display Box tetap terpisah." })
+	scanSec:Paragraph({ Title = "Desain dan isi door/sign", Desc = "Area Huge Lock yang menyentuh Main Door sumber mengikuti Main Door tujuan. Hanya tile dalam HL itu yang bergeser; desain lainnya tetap di koordinat asli. Tanpa HL di Main Door, seluruh desain memakai koordinat asli. Blok alami, pohon, Main Door, Bedrock, dan lock dilewatkan. Isi door/sign disalin jika kamu owner sumber." })
 	local status = scanSec:Paragraph({ Title = "Status Clone World", Desc = Clone.status })
 	local overview = scanSec:Paragraph({ Title = "Desain tersimpan", Desc = "Belum ada desain. Masuk ke world sumber lalu tekan Scan." })
 	local runToggle, sourceDrop, replacementDrop, detail, report, selectedId, targetInput
@@ -10467,8 +10556,14 @@ do
 		Clone.lastPlan = p
 		overview:SetDesc(string.format("%s | %dx%d | %d layer desain | %d layer dilewatkan | %d isi belum terbaca\n%s",
 			s.source, s.width, s.height, #s.tiles, s.ignored or 0, s.metadataUnavailable or 0, Clone.filename))
+		if p.error then
+			if report then report:SetDesc("Layout belum bisa diterapkan: " .. p.error) end
+			return
+		end
 		local lines = { targetWorld and ("World tujuan: " .. targetWorld.name .. " | sudah sesuai " .. p.matched .. "/" .. p.total)
 			or "Perkiraan seluruh desain. Masuk ke world tujuan untuk menghitung tile yang sudah sesuai." }
+		lines[#lines + 1] = s.mainDoorArea and string.format("Area HL Main Door: %d layer | geser X=%d Y=%d; tile lain tetap.",
+			p.layout.shifted, p.layout.dx, p.layout.dy) or "Main Door sumber tanpa HL: semua tile tetap di koordinat asli."
 		for _, r in ipairs(p.rows) do
 			lines[#lines + 1] = string.format("%s [#%d]: perlu %d | punya %d | kurang %d%s", r.name, r.id, r.needed, r.have, r.missing,
 				r.placed > 0 and (" | terpasang " .. r.placed) or "")
@@ -10524,6 +10619,7 @@ do
 			local ok, err = pcall(function()
 				local W, _, _, items = worldReady()
 				local grid, name = W.fg, W.name
+				if not W.areas or type(W.areas.holder) ~= "function" then error("Data area lock belum siap. Tunggu lalu scan ulang.", 0) end
 				local function alive() return not Hub.dead and Clone.gen == gen and Clone.scanning and Bind.W == W and W.fg == grid and W.name == name end
 				local function check() task.wait(); if not alive() then error("Scan dibatalkan: world berubah.", 0) end end
 				local owner = W.lock and tonumber(W.lock.owner) == Players.LocalPlayer.UserId
@@ -10621,11 +10717,12 @@ do
 				local counts = inventory(W, alive)
 				local p = Clone.plan(s, Clone.mapping, W, counts, items)
 				Clone.refresh(counts)
+				if p.error then error(p.error, 0) end
 				if p.missing > 0 then error("Kurang " .. p.missing .. " barang. Isi inventory atau pilih pengganti, lalu mulai lagi.", 0) end
 				if p.protected > 0 then error("Ada " .. p.protected .. " tile desain bertabrakan dengan Main Door/Bedrock/lock. Siapkan lokasi tujuan dahulu.", 0) end
 				if p.conflicts > 0 and not Clone.replaceOccupied then error("Ada " .. p.conflicts .. " tile desain yang masih terisi. Aktifkan bersihkan tile desain atau kosongkan dahulu.", 0) end
 				local pending = {}
-				for _, t in ipairs(s.tiles) do
+				for _, t in ipairs(p.layout.tiles) do
 					local id = Clone.mapping[tostring(t.id)] or t.id
 					if not Clone.matches(W, t, id) then pending[#pending + 1] = { tile = t, id = id } end
 				end
@@ -10685,7 +10782,7 @@ do
 					table.remove(pending, index)
 				end
 				-- Door/sign configured after construction so final routes are available.
-				for _, t in ipairs(s.tiles) do
+				for _, t in ipairs(p.layout.tiles) do
 					if not alive() then error("Pembangunan dijeda.", 0) end
 					local id = Clone.mapping[tostring(t.id)] or t.id
 					local remote, payload = Clone.payload(t, id, items, s.source, name)

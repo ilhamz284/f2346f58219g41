@@ -16,7 +16,7 @@ local items={
     [2]={name="Dirt",solid=true},[4]={name="Lava",solid=true},[10]={name="Rock",solid=true},
     [14]={name="Cave",background=true},[15]={name="Cave Seed",kind="seed"},
     [6]={name="Main Door"},[8]={name="Bedrock",solid=true},[242]={name="World Lock"},
-    [202]={name="Area",area=true},[999]={name="Other Lock",lock=true},
+    [202]={name="Area",area=true},[206]={name="Huge Lock",area=true},[999]={name="Other Lock",lock=true},
     [100]={name="Blue Block",solid=true},[102]={name="Red Block",solid=true},
     [104]={name="Window",background=true},[106]={name="White Block",solid=true},
     [108]={name="Another Window",background=true},[110]={name="Seed",kind="seed"},
@@ -116,12 +116,80 @@ test("incompatible replacement drops metadata; sign variants keep text",function
     assert(not Clone.payload(door,12,items,"SOURCE","TARGET"))
     assert(not Clone.payload(door,1682,items,"SOURCE","TARGET"))
 end)
+local function entranceSource()
+    local w=world()
+    w.fg[3][3]=6;w.fg[2][3]=206
+    w.fg[3][2]=100;w.bg[3][2]=104;w.fg[3][4]=12
+    w.fg[2][2]=106;w.fg[1][6]=102
+    local area={x=3,y=2,tiles={19,26,28}}
+    w.areas={holder=function(x,y)
+        for _,cell in ipairs(area.tiles)do if x==cell%8 and y==math.floor(cell/8)then return area end end
+    end}
+    return w,area
+end
+test("Huge Lock touching a fixed Main Door records exact native coverage",function()
+    local w=entranceSource();assert(w.areas.holder(3,3)==nil)
+    local s=Clone.capture(w,items,true)
+    assert(s.version==2 and s.mainDoorArea.doorX==3 and s.mainDoorArea.lockX==3 and #s.mainDoorArea.cells==3)
+    assert(Clone.validate(s,{},items))
+end)
+test("only native HL cells move with destination door on both axes and layers",function()
+    local w=entranceSource();local s=Clone.capture(w,items,true)
+    local target=world("TARGET");target.fg[4][5]=6
+    local l=assert(Clone.layout(s,target));assert(l.dx==2 and l.dy==1 and l.shifted==3)
+    for _,t in ipairs(l.tiles)do
+        if t.id==100 or t.id==104 then assert(t.x==4 and t.y==4)
+        elseif t.id==12 then assert(t.x==6 and t.y==4)
+        elseif t.id==106 then assert(t.x==2 and t.y==2,"holes in the native area must stay fixed")
+        elseif t.id==102 then assert(t.x==6 and t.y==1)end
+    end
+    for _,t in ipairs(s.tiles)do assert(t.y~=4,"projection cannot mutate saved source coordinates")end
+    target.fg[4][4]=100;target.bg[4][4]=104
+    local p=Clone.plan(s,{},target,{},items);assert(p.matched==2 and p.layout.shifted==3)
+end)
+test("no HL, another lock type and a distant HL all keep original coordinates",function()
+    for _,variant in ipairs({"none","small","distant"})do
+        local w=entranceSource()
+        if variant=="none" then w.areas.holder=function()return nil end
+        elseif variant=="small" then w.fg[2][3]=202
+        else w.fg[0][0]=206;w.areas.holder=function(x,y)return x==0 and y==0 and {x=0,y=0,tiles={0}} or nil end end
+        local s=Clone.capture(w,items,true);assert(not s.mainDoorArea)
+        local target=world("TARGET");target.fg[4][5]=6
+        local l=Clone.layout(s,target);assert(l.dx==0 and l.dy==0 and l.shifted==0)
+        for i,t in ipairs(l.tiles)do assert(t.x==s.tiles[i].x and t.y==s.tiles[i].y)end
+    end
+end)
+test("two touching HLs are ambiguous rather than moving an arbitrary region",function()
+    local w,area=entranceSource();w.fg[3][5]=206
+    local holder=w.areas.holder
+    w.areas.holder=function(x,y)if x==3 and y==4 then return {x=5,y=3,tiles={29,35}}end;return holder(x,y)end
+    assert(not pcall(Clone.capture,w,items,true))
+end)
+test("out of bounds, overlap with fixed design and missing target door block the whole plan",function()
+    local s=Clone.capture(entranceSource(),items,true)
+    local target=world("TARGET");target.fg[5][7]=6
+    local p=Clone.plan(s,{},target,{},items);assert(p.error and p.error:find("batas"))
+    target=world("TARGET");p=Clone.plan(s,{},target,{},items);assert(p.error and p.error:find("Main Door"))
+    target.fg[3][3]=6;target.fg[4][5]=6
+    p=Clone.plan(s,{},target,{},items);assert(p.error and p.error:find("satu"))
+    target=world("TARGET");target.fg[4][5]=6
+    s.tiles[#s.tiles+1]={x=4,y=4,layer="fg",id=102}
+    p=Clone.plan(s,{},target,{},items);assert(p.error and p.error:find("bertabrakan"))
+end)
+test("import rejects old snapshots and malformed Main Door areas",function()
+    local s=Clone.capture(entranceSource(),items,true)
+    s.version=1;local ok,reason=Clone.validate(s,{},items);assert(not ok and reason:find("Scan ulang"));s.version=2
+    local a=s.mainDoorArea
+    a.lockId=202;assert(not Clone.validate(s,{},items));a.lockId=206
+    a.cells[#a.cells+1]=a.cells[1];assert(not Clone.validate(s,{},items));table.remove(a.cells)
+    a.cells={19};a.doorX=7;a.doorY=5;assert(not Clone.validate(s,{},items))
+end)
 '''
 # The same complete section is loaded for integration with deterministic adapters.
 runtime = r'''
 local function environment()
     local env={};setmetatable(env,{__index=getfenv()})
-    local W=world("TARGET");W.lock={owner=1};W.areas={mayBuild=function()return true end}
+    local W=world("TARGET");W.lock={owner=1};W.areas={mayBuild=function()return true end,holder=function()return nil end}
     local queued,widgets={},{}
     local function widget(opts)
         local w={Value=opts.Value,Desc=opts.Desc,opts=opts}
@@ -259,6 +327,30 @@ test("worker verifies door metadata and source links are rewritten",function()
         return call(remote,x,y,data)
     end
     e.c.start();e.drain();assert(stored and stored.dest=="TARGET:ROOM" and e.c.status:find("selesai"))
+end)
+test("worker uses shifted coordinates for both construction and door metadata",function()
+    local e=environment();e.W.fg[3][4]=6;e.W.fg[3][3]=12
+    e.c.snapshot.tiles={{x=1,y=2,id=100,layer="fg"},{x=1,y=3,id=12,layer="fg",meta={kind="door",data={id="ROOM",dest=":ROOM"}}}}
+    e.c.snapshot.mainDoorArea={doorX=2,doorY=2,lockX=2,lockY=1,lockId=206,cells={10,17,25}}
+    local call=e.W.call;local dest
+    e.W.call=function(remote,x,y,data)
+        if remote=="EditDoor"then assert(x==3 and y==4);dest=data;return true end
+        if remote=="DoorInfo"then assert(x==3 and y==4);return dest end
+        return call(remote,x,y,data)
+    end
+    e.W.fg[3][3]=100;e.W.fg[4][3]=12
+    e.c.start();e.drain();assert(e.c.status:find("selesai") and dest)
+    assert(e.W.fg[2][1]==nil and e.W.fg[3][1]==nil and e.counts()==0)
+    e=environment();e.W.fg[3][4]=6
+    e.c.snapshot.mainDoorArea={doorX=3,doorY=3,lockX=3,lockY=2,lockId=206,cells={19,18,26}}
+    e.c.start();e.drain()
+    assert(e.counts()==1 and e.W.fg[2][3]==100 and e.W.fg[2][2]==nil)
+end)
+test("invalid projected layout prevents all native writes",function()
+    local e=environment();e.W.fg[5][7]=6
+    e.c.snapshot.tiles[1].x=4;e.c.snapshot.tiles[1].y=3
+    e.c.snapshot.mainDoorArea={doorX=3,doorY=3,lockX=3,lockY=2,lockId=206,cells={19,28}}
+    e.c.start();e.drain();assert(e.counts()==0 and not e.c.status:find("selesai"))
 end)
 test("teleport recovery restores the design in pause without building",function()
     local e=environment()
