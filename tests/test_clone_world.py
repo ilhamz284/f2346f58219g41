@@ -233,9 +233,10 @@ local function environment()
         if remote=="GetInventory" then return {slots=serverN>0 and {{100,serverN}} or {}}end
         if remote=="EditSign" then W.signs[y*W.w+x]=payload;edits+=1 end
     end
-    env.Bind.setTile=function(layer,x,y,id)
-        places+=1;W[layer][y][x]=id
-        if not env.reject then serverN-=1 end
+    env.Bind.setTile=function(layer,x,y,id,localOnly,flip,sendOnly)
+        assert(sendOnly==true,"builder must wait for server echo instead of updating tiles optimistically")
+        places+=1
+        if not env.reject then W[layer][y][x]=id;serverN-=1 end
     end
     env.keyOf=function(x,y)return y*1000+x end
     env.Path={clearEdges=function()end,explore=function()
@@ -313,6 +314,18 @@ end)
 test("worker stops on rejected optimistic placement instead of reporting success",function()
     local e=environment();e.env.reject=true;e.c.start();e.drain()
     assert(e.counts()==1 and e.c.status:find("belum terkonfirmasi") and not e.c.status:find("selesai"))
+end)
+test("manual rejection leaves a hole pending and retries it when the path opens",function()
+    local e=environment();e.c.manualMovement=true;e.env.reject=true
+    e.c.start()
+    for _=1,150 do e.step();if e.c.status:find("belum terpasang",1,true)then break end end
+    assert(e.c.running and e.counts()==1 and not e.W.fg[2][2])
+    e.env.reject=false;e.drain()
+    assert(e.counts()==2 and e.W.fg[2][2]==100 and e.c.status:find("Semua blok desain"))
+end)
+test("the final inventory item is confirmed when its server slot disappears",function()
+    local e=environment();e.stock(1);e.c.start();e.drain()
+    assert(e.counts()==1 and e.c.status:find("selesai"),e.c.status)
 end)
 test("clearing is opt-in and never removes unrelated foreground for background",function()
     local e=environment();e.W.fg[2][2]=2;e.c.start();e.drain();local _,_,n=e.counts();assert(n==0)

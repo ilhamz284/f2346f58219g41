@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.174",
+	version = "0.4.175",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10857,6 +10857,7 @@ do
 					local best, index, rank
 					for n, taskItem in ipairs(pending) do
 						local t, id = taskItem.tile, taskItem.id
+						if (taskItem.retryAt or 0)>os.clock() then continue end
 						if Clone.manualMovement and (not inReach(t.x,t.y) or (W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x,t.y))) then continue end
 						if allowed(W, t.x, t.y) then
 							local stand = standFor(W, t, distances, id)
@@ -10902,11 +10903,27 @@ do
 						if W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x, t.y) then error("Jalur pemasangan terhalang.", 0) end
 						pcall(inv.select, inv, id)
 						local before = counts[id] or 0
-						Bind.setTile(t.layer, t.x, t.y, id, false, t.flip == true)
+						local localBefore=type(inv.count)=="function" and inv:count(id) or nil
+						-- Send without the game's optimistic local tile update. Only
+						-- the server echo may make this tile count as installed.
+						Bind.setTile(t.layer, t.x, t.y, id, false, t.flip == true, true)
 						inv:remove(id, 1)
 						task.wait(0.35)
 						counts = inventory(W, alive)
-						if not Clone.matches(W, t, id) or counts[id] ~= before - 1 then
+						for _=1,3 do
+							if Clone.matches(W,t,id) and (counts[id] or 0)==before-1 then break end
+							task.wait(.35);counts=inventory(W,alive)
+						end
+						if localBefore and type(inv.add)=="function" and inv:count(id)==localBefore-1 then
+							local delta=(counts[id] or 0)-inv:count(id)
+							if delta>0 then inv:add(id,delta) elseif delta<0 then inv:remove(id,-delta) end
+						end
+						if not Clone.matches(W, t, id) or (counts[id] or 0) ~= before - 1 then
+							if Clone.manualMovement and not Clone.matches(W,t,id) and (counts[id] or 0)==before then
+								taskItem.retryAt=os.clock()+1.5
+								say("Tile "..t.x..","..t.y.." belum terpasang. Dekati dari jalur terbuka; akan dicoba lagi.")
+								continue
+							end
 							error("Pemasangan belum terkonfirmasi server di " .. t.x .. "," .. t.y .. ". Proses dihentikan untuk cek ulang.", 0)
 						end
 						placed += 1
