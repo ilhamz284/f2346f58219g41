@@ -358,6 +358,18 @@ test("clearing is opt-in and never removes unrelated foreground for background",
     e=environment();e.c.snapshot.tiles[1].id=104;e.c.snapshot.tiles[1].layer="bg";e.W.fg[2][2]=100;e.W.bg[2][2]=14
     e.stock(10);e.c.replaceOccupied=true;e.c.start();e.drain();local p,_,n=e.counts();assert(p==0 and n==0)
 end)
+test("empty background can be placed behind a sign without removing foreground",function()
+    local e=environment();e.c.manualMovement=true
+    e.c.snapshot.tiles[1].id=104;e.c.snapshot.tiles[1].layer="bg"
+    e.W.fg[2][2]=20
+    local n=10
+    e.W.call=function()return {slots={{104,n}}}end
+    e.env.Bind.setTile=function(layer,x,y,id,localOnly)
+        e.W[layer][y][x]=id;if not localOnly then n-=1 end
+    end
+    e.c.start();e.drain()
+    assert(not e.c.running and e.W.bg[2][2]==104 and e.W.fg[2][2]==20 and e.c.status:find("Semua blok"))
+end)
 test("stop and world change during inventory response prevent later writes",function()
     for _,action in ipairs({"stop","world"})do
         local e=environment();e.c.start();e.step()

@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.177",
+	version = "0.4.178",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10860,6 +10860,10 @@ do
 					local best, index, rank
 					for n, taskItem in ipairs(pending) do
 						local t, id = taskItem.tile, taskItem.id
+						-- Background replacement would hit foreground first. Keep
+						-- that task pending while continuing other reachable tiles.
+						if t.layer=="bg" and at(W,"fg",t.x,t.y)~=0 and at(W,"bg",t.x,t.y)~=0
+							and not Clone.matches(W,t,id) then continue end
 						if (taskItem.retryAt or 0)>os.clock() then continue end
 						if Clone.manualMovement and (not inReach(t.x,t.y) or (W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x,t.y))) then continue end
 						if allowed(W, t.x, t.y) then
@@ -10891,7 +10895,8 @@ do
 					if (counts[id] or 0) < 1 then error(items[id].name .. " habis. Isi ulang lalu lanjutkan.", 0) end
 					-- Native hit always hits foreground first. Never remove unrelated
 					-- foreground while trying to replace a background layer.
-					if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 then error("Foreground menghalangi background; siapkan tile dahulu.", 0) end
+					if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 and at(W,"bg",t.x,t.y)~=0
+						and not Clone.matches(W,t,id) then task.wait(.1);continue end
 					if at(W, t.layer, t.x, t.y) ~= 0 and not Clone.matches(W, t, id) then
 						if not Clone.replaceOccupied then error("Tile target terisi barang lain.", 0) end
 						local cleared = Clear.work(W, { x = t.x, y = t.y }, alive, function(world, x, y)
@@ -10903,7 +10908,6 @@ do
 					end
 					if not alive() then error("Pembangunan dijeda.", 0) end
 					if at(W, t.layer, t.x, t.y) ~= id then
-						if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 then error("Foreground menghalangi background; siapkan tile dahulu.", 0) end
 						if W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x, t.y) then error("Jalur pemasangan terhalang.", 0) end
 						-- Respect the native action clock instead of adding a fixed
 						-- 350 ms pause after every tile regardless of network speed.
