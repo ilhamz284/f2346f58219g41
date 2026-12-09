@@ -234,9 +234,10 @@ local function environment()
         if remote=="EditSign" then W.signs[y*W.w+x]=payload;edits+=1 end
     end
     env.Bind.setTile=function(layer,x,y,id,localOnly,flip,sendOnly)
+        if localOnly then W[layer][y][x]=id;return end
         assert(sendOnly==true,"builder must wait for server echo instead of updating tiles optimistically")
         places+=1
-        if not env.reject then W[layer][y][x]=id;serverN-=1 end
+        if not env.reject then if not env.noEcho then W[layer][y][x]=id end;serverN-=1 end
     end
     env.keyOf=function(x,y)return y*1000+x end
     env.Path={clearEdges=function()end,explore=function()
@@ -326,6 +327,10 @@ end)
 test("the final inventory item is confirmed when its server slot disappears",function()
     local e=environment();e.stock(1);e.c.start();e.drain()
     assert(e.counts()==1 and e.c.status:find("selesai"),e.c.status)
+end)
+test("accepted placement without a sender echo updates locally after inventory confirmation",function()
+    local e=environment();e.env.noEcho=true;e.c.start();e.drain()
+    assert(e.counts()==1 and e.W.fg[2][2]==100 and e.c.status:find("selesai"),e.c.status)
 end)
 test("clearing is opt-in and never removes unrelated foreground for background",function()
     local e=environment();e.W.fg[2][2]=2;e.c.start();e.drain();local _,_,n=e.counts();assert(n==0)

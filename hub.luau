@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.175",
+	version = "0.4.176",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10911,8 +10911,15 @@ do
 						task.wait(0.35)
 						counts = inventory(W, alive)
 						for _=1,3 do
-							if Clone.matches(W,t,id) and (counts[id] or 0)==before-1 then break end
+							if (counts[id] or 0)==before-1 then break end
 							task.wait(.35);counts=inventory(W,alive)
+						end
+						-- The origin client does not always receive its own tile echo.
+						-- Apply the native visual update only after the server consumed
+						-- exactly one item, without sending a second placement packet.
+						if (counts[id] or 0)==before-1 and not Clone.matches(W,t,id) then
+							local current=at(W,t.layer,t.x,t.y)
+							if current==0 or current==id then Bind.setTile(t.layer,t.x,t.y,id,true,t.flip==true) end
 						end
 						if localBefore and type(inv.add)=="function" and inv:count(id)==localBefore-1 then
 							local delta=(counts[id] or 0)-inv:count(id)
