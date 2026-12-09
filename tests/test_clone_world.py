@@ -407,6 +407,30 @@ test("worker copies sign text only after placement and verifies it",function()
     local places,edits=e.counts();assert(places==0 and edits==1 and e.W.signs[18]=="hello")
     assert(e.c.status:find("selesai"))
 end)
+test("manual mode copies sign contents without movement and waits for the user",function()
+    local e=environment();e.c.manualMovement=true;e.W.fg[2][2]=20
+    e.c.snapshot.tiles[1]={x=2,y=2,id=20,layer="fg",meta={kind="sign",text="source text"}}
+    e.env.Path.moveTo=function()error("metadata moved the player")end
+    e.env.Path.explore=function()error("metadata searched paths")end
+    local near=false;e.env.Bind.context.inReach=function()return near end
+    e.c.start();for _=1,10 do e.step()end
+    assert(e.c.running and not e.W.signs[18])
+    near=true;e.drain()
+    local _,edits=e.counts();assert(edits==1 and e.W.signs[18]=="source text" and not e.c.running)
+end)
+test("manual door metadata retains internal links and waits behind a blocked path",function()
+    local e=environment();e.c.manualMovement=true;e.W.fg[2][2]=12
+    e.c.snapshot.tiles[1]={x=2,y=2,id=12,layer="fg",meta={kind="door",data={id="ROOM",dest="SOURCE:ROOM",label="door"}}}
+    local stored;local call=e.W.call;local blocked=true
+    e.W.wayBlocked=function()return blocked end
+    e.W.call=function(remote,x,y,data)
+        if remote=="EditDoor"then stored=data;return true end
+        if remote=="DoorInfo"then return stored end
+        return call(remote,x,y,data)
+    end
+    e.c.start();for _=1,10 do e.step()end;assert(e.c.running and not stored)
+    blocked=false;e.drain();assert(stored.dest=="TARGET:ROOM" and not e.c.running)
+end)
 test("worker verifies door metadata and source links are rewritten",function()
     local e=environment();e.W.fg[2][2]=12
     e.c.snapshot.tiles[1]={x=2,y=2,id=12,layer="fg",meta={kind="door",data={id="ROOM",dest="SOURCE:ROOM",label="door",public=false}}}

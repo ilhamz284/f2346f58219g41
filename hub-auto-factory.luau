@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.178",
+	version = "0.4.179",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10847,13 +10847,57 @@ do
 					writefile(scaffoldFile, HttpService:JSONEncode(Clone.scaffolds))
 				end
 
+				local function applyMetadata(t,id,remote,payload,metaKey)
+				local result = rpc(W, alive, remote, t.x, t.y, payload)
+				if result == false then error("Server menolak perubahan isi door/sign.", 0) end
+				task.wait(0.2)
+				if remote == "EditSign" then
+					if not W.signs or W.signs[t.y * W.w + t.x] ~= payload then error("Teks sign belum terkonfirmasi.", 0) end
+				else
+					local info = rpc(W, alive, "DoorInfo", t.x, t.y)
+					if type(info) ~= "table" then error("Isi door belum terkonfirmasi.", 0) end
+					for k, v in pairs(payload) do
+						local actual = info[k]
+						if k:match("^s%d+$") then actual = (info.story or {})[tonumber(k:sub(2))] or ""
+						elseif k:match("^[bt]%d+$") then
+							local b = (info.btns or {})[tonumber(k:sub(2))] or {}
+							actual = k:sub(1,1) == "b" and (b.label or "") or (b.target or "")
+						end
+						if (actual == nil and type(v) == "string" and v ~= "") or (actual ~= nil and actual ~= v) then error("Isi door berbeda dari desain; periksa batas teks game.", 0) end
+					end
+				end
+					Clone.completedMeta[metaKey]=true;metaDone+=1
+				end
+
 				Path.clearEdges()
-				while #pending > 0 and alive() do
+				while (#pending > 0 or (Clone.manualMovement and not Clone.cleanupOnly)) and alive() do
 					Clone.nativeThread()
 					state = Bind.state()
 					if not state or state.dead or not state.grounded then
 						if Clone.manualMovement then task.wait(.15);continue end
 						error("Karakter belum siap/berdiri. Lanjutkan setelah siap.", 0)
+					end
+					if Clone.manualMovement then
+						local remaining,applied=0,false
+						for _,t in ipairs(p.layout.tiles) do
+							local id=Clone.mapping[tostring(t.id)] or t.id
+							local remote,payload=Clone.payload(t,id,items,s.source,name)
+							local key=name..":"..t.y..":"..t.x..":"..id
+							if remote and not Clone.completedMeta[key] then
+								remaining+=1
+								if Clone.matches(W,t,id) and inReach(t.x,t.y) and allowed(W,t.x,t.y)
+									and (not W.wayBlocked or not W.wayBlocked(t.x,t.y)) then
+									say("Menyalin isi "..items[id].name.." "..t.x..","..t.y)
+									applyMetadata(t,id,remote,payload,key);applied=true;break
+								end
+							end
+						end
+						if applied then continue end
+						if #pending==0 then
+							if remaining==0 then break end
+							say("Blok selesai. Dekati door/path/sign untuk menyalin isi | sisa "..remaining)
+							task.wait(.2);continue
+						end
 					end
 					local distances = Clone.manualMovement and {[keyOf(math.floor(state.x),math.floor(state.y-.0001))]=0}
 						or Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
@@ -10966,25 +11010,7 @@ do
 							error("Isi door/sign belum terpasang di " .. t.x .. "," .. t.y .. ". Buka jalur lalu lanjutkan.", 0)
 						end
 						Move.release(); say("Menyalin isi door/sign " .. t.x .. "," .. t.y)
-						local result = rpc(W, alive, remote, t.x, t.y, payload)
-						if result == false then error("Server menolak perubahan isi door/sign.", 0) end
-						task.wait(0.2)
-						if remote == "EditSign" then
-							if not W.signs or W.signs[t.y * W.w + t.x] ~= payload then error("Teks sign belum terkonfirmasi.", 0) end
-						else
-							local info = rpc(W, alive, "DoorInfo", t.x, t.y)
-							if type(info) ~= "table" then error("Isi door belum terkonfirmasi.", 0) end
-							for k, v in pairs(payload) do
-								local actual = info[k]
-								if k:match("^s%d+$") then actual = (info.story or {})[tonumber(k:sub(2))] or ""
-								elseif k:match("^[bt]%d+$") then
-									local b = (info.btns or {})[tonumber(k:sub(2))] or {}
-									actual = k:sub(1,1) == "b" and (b.label or "") or (b.target or "")
-								end
-								if (actual == nil and type(v) == "string" and v ~= "") or (actual ~= nil and actual ~= v) then error("Isi door berbeda dari desain; periksa batas teks game.", 0) end
-							end
-						end
-						Clone.completedMeta[metaKey] = true; metaDone += 1
+						applyMetadata(t,id,remote,payload,metaKey)
 					end
 				end
 				-- Remove only confirmed temporary Dirt recorded by this builder.
@@ -11016,7 +11042,7 @@ do
 				end
 				Clone.refresh(counts)
 				if not alive() then error("Pembangunan dijeda.", 0) end
-				Clone.stop(Clone.manualMovement and "Semua blok desain terpasang. Isi door/sign dan sisa Dirt belum diproses pada mode manual." or (Clone.cleanupOnly and "Dirt sementara sudah bersih; lanjutkan pembangunan desain." or string.format("Clone selesai di %s: %d blok dipasang, %d isi disalin. %d isi dilewatkan karena jenis pengganti berbeda.", name, placed, metaDone, p.metadataSkipped)))
+				Clone.stop(Clone.manualMovement and "Semua blok desain dan isi door/sign selesai disalin. Sisa Dirt sementara diproses terpisah." or (Clone.cleanupOnly and "Dirt sementara sudah bersih; lanjutkan pembangunan desain." or string.format("Clone selesai di %s: %d blok dipasang, %d isi disalin. %d isi dilewatkan karena jenis pengganti berbeda.", name, placed, metaDone, p.metadataSkipped)))
 			end, function(reason) return tostring(reason) .. "\n" .. debug.traceback() end)
 			if not ok then Clone.lastError = err; log("Clone World: " .. tostring(err)) end
 			if Clone.gen == gen then Clone.stop(ok and "Clone selesai." or ("Clone dijeda: " .. tostring(err):match("^[^\n]+"))) end
