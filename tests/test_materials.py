@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 source = (Path(__file__).resolve().parents[1] / "hub.luau").read_text(encoding="utf-8-sig")
-module = source.split("-- ---- Auto Bahan Toko ----", 1)[1].split("-- ---- Tab Vend ----", 1)[0]
+module = source.split("-- ---- Auto Bahan Toko ----", 1)[1].split("--// ===== CLONE WORLD =====", 1)[0]
 prelude = r'''
 local function make(name, owner, initial, fg, bg)
     local clock, saved, requests = 100, nil, {}

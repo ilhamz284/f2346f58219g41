@@ -197,5 +197,14 @@ return function(make, makeGuard)
 		assert(t.env.__HumanHubPreloadGuard == nil and t.dot() == 42)
 		assert(makeGuard({ _G = {}, getgenv = nil, hookfunction = nil }) == nil)
 	end)
+	case("Clone checkpoint dispatches to paused clone recovery instead of Factory", function()
+		local resumed = false
+		local saved = {mode="clone",world="TEST",designFile="design.json"}
+		local Hub = {recovery={read=function()return saved end},clone={resume=function(value)
+			assert(value==saved);resumed=true
+		end}}
+		make({Hub=Hub})
+		assert(resumed)
+	end)
 	return { passed = #cases, cases = cases }
 end

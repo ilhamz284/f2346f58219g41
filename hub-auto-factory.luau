@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.171",
+	version = "0.4.172",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -368,8 +368,8 @@ return guard
 		local ok, value = pcall(function() return http:JSONDecode(readfile(file)) end)
 		if not ok or type(value) ~= "table" or type(value.world) ~= "string"
 			or not value.world:match("^[A-Z0-9]+$") or #value.world > 24
-			or (value.mode ~= nil and value.mode ~= "factory" and value.mode ~= "dirt" and value.mode ~= "materials")
-			or (value.mode ~= "dirt" and value.mode ~= "materials" and (type(value.seedId) ~= "number" or value.seedId < 1
+			or (value.mode ~= nil and value.mode ~= "factory" and value.mode ~= "dirt" and value.mode ~= "materials" and value.mode ~= "clone")
+			or (value.mode ~= "dirt" and value.mode ~= "materials" and value.mode ~= "clone" and (type(value.seedId) ~= "number" or value.seedId < 1
 				or value.seedId % 1 ~= 0 or not phases[value.phase]))
 			or (value.rejoinAt ~= nil and (type(value.rejoinAt) ~= "number" or value.rejoinAt ~= value.rejoinAt))
 			or (value.guardRetryAt ~= nil and type(value.guardRetryAt) ~= "number")
@@ -2143,6 +2143,7 @@ local function descendTo(fromFloorY, toFloorY, corner, gen)
 end
 
 local function startFarm()
+	if Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending) then setStatus("matikan Clone World terlebih dahulu"); return end
 	if Hub.materials and Hub.materials.running then setStatus("matikan Auto Bahan Toko terlebih dahulu"); return end
 	if Hub.malady and Hub.malady.running then setStatus("tunggu pencarian malady aman selesai"); return end
 	if Hub.ssp and Hub.ssp.running then setStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return end
@@ -2889,6 +2890,7 @@ end
 local dropSweepTile
 
 local function startPNB()
+	if Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending) then setPNBStatus("matikan Clone World terlebih dahulu"); return end
 	if Hub.materials and Hub.materials.running then setPNBStatus("matikan Auto Bahan Toko terlebih dahulu"); return end
 	if Hub.malady and Hub.malady.running then setPNBStatus("tunggu pencarian malady aman selesai"); return end
 	if Hub.ssp and Hub.ssp.running then setPNBStatus("gagal: matikan Auto Open SSP terlebih dahulu"); return end
@@ -4246,6 +4248,7 @@ function Clear.work(W, target, canAct, layerAt)
 end
 
 local function startClearWorld()
+	if Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending) then return false, "Matikan Clone World terlebih dahulu." end
 	if Hub.materials and Hub.materials.running then return false, "Matikan Auto Bahan Toko terlebih dahulu." end
 	if Hub.malady and Hub.malady.running then return false, "Tunggu pencarian malady aman selesai." end
 	if Hub.ssp and Hub.ssp.running then return false, "Matikan Auto Open SSP terlebih dahulu." end
@@ -6005,6 +6008,7 @@ local function factoryCycleStep(W, inv, state, seedId, blocked, gen)
 end
 
 local function startFactory(resume)
+	if Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending) then setFactoryStatus("matikan Clone World terlebih dahulu"); return false end
 	if Hub.materials and Hub.materials.running then setFactoryStatus("matikan Auto Bahan Toko terlebih dahulu"); return false end
 	if Factory.checkMalady() then return false end
 	if Hub.malady and Hub.malady.running then setFactoryStatus("tunggu pencarian malady aman selesai"); return false end
@@ -6726,6 +6730,7 @@ do
 		return math.max(responsePoll, actionInterval - (os.clock() - sentAt))
 	end
 	function Surgery.start()
+		if Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending) then Surgery.say("matikan Clone World terlebih dahulu"); return false end
 		if Hub.materials and Hub.materials.running then Surgery.say("matikan Auto Bahan Toko terlebih dahulu"); return false end
 		if Hub.ssp and Hub.ssp.running then Surgery.say("matikan Auto Open SSP terlebih dahulu"); return false end
 		if Surgery.running then return true end
@@ -7310,6 +7315,7 @@ do
 	end
 
 	function SSP.start()
+		if Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending) then SSP.say("matikan Clone World terlebih dahulu"); return false end
 		if Hub.materials and Hub.materials.running then SSP.say("matikan Auto Bahan Toko terlebih dahulu"); return false end
 		if Hub.malady and Hub.malady.running then SSP.say("tunggu pencarian malady aman selesai"); return false end
 		if SSP.running then return true end
@@ -7383,6 +7389,7 @@ do
 		local saved = Hub.recovery.read()
 		return Farm.running or PNB.running or Factory.running or Surgery.running
 			or (Hub.materials and Hub.materials.running)
+			or (Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending))
 			or (Hub.ssp and Hub.ssp.running) or (saved and saved.world)
 	end
 	function Stock.target(job)
@@ -9495,6 +9502,7 @@ farmSec:Button({
 		Surgery.stop("dihentikan manual")
 		Hub.ssp.stop("dihentikan manual")
 		if Hub.malady then Hub.malady.stop("dihentikan manual") end
+		if Hub.clone and (Hub.clone.running or Hub.clone.scanning) then Hub.clone.stop("dihentikan manual") end
 		if Hub.materials and Hub.materials.running then Hub.materials.stop("dihentikan manual") end
 		if farmToggle and farmToggle.Set then
 			pcall(farmToggle.Set, farmToggle, false, false)
@@ -9893,7 +9901,8 @@ do
 	end
 
 	local function busy()
-		return Farm.running or PNB.running or Factory.running or Surgery.running
+		return (Hub.clone and (Hub.clone.running or Hub.clone.scanning or Hub.clone.pending))
+			or Farm.running or PNB.running or Factory.running or Surgery.running
 			or Hub.ssp.running or (Hub.malady and Hub.malady.running)
 			or (Hub.vendStock and Hub.vendStock.pending)
 			or (Hub.vendPrice and Hub.vendPrice.pending)
@@ -10229,6 +10238,610 @@ do
 			end
 		end})
 end
+
+--// ===== CLONE WORLD =====
+do
+	local HttpService = game:GetService("HttpService")
+	local Clone = { running = false, scanning = false, gen = 0, status = "Belum ada desain.",
+		target = "", filename = "HumanHub/CloneWorld/latest.json", replaceOccupied = false,
+		mapping = {}, snapshot = nil, pending = nil, completedMeta = {}, syncing = false }
+	Hub.clone = Clone
+	-- CLONE MODEL START: no remotes, movement, or inventory mutation.
+	local natural = { [2] = true, [4] = true, [10] = true, [14] = true }
+	local function at(W, layer, x, y)
+		return W and W[layer] and W[layer][y] and W[layer][y][x] or 0
+	end
+	local function int(n, lo, hi)
+		return type(n) == "number" and n == n and n % 1 == 0 and n >= lo and n <= hi
+	end
+	function Clone.placeable(id, layer, items)
+		local d = items[id]
+		return d ~= nil and (d.kind == nil or d.kind == "block") and type(d.name) == "string"
+			and not Dig.protectedIds[id] and not d.lock and not d.area and not d.unbreakable
+			and ((d.background == true and layer == "bg") or (d.background ~= true and layer == "fg"))
+	end
+	function Clone.capture(W, items, owner, yieldCheck)
+		local s = { schema = "humanhub-world-design", version = 1, source = W.name,
+			width = W.w, height = W.h, capturedAt = os.time(), ownerMetadata = owner == true,
+			tiles = {}, ignored = 0, metadataUnavailable = 0 }
+		for y = 0, W.h - 1 do
+			for x = 0, W.w - 1 do
+				for _, layer in ipairs({ "bg", "fg" }) do
+					local id = at(W, layer, x, y)
+					if id == 0 then continue end
+					local d = items[id]
+					if natural[id] or (d and d.fossilRock) or not Clone.placeable(id, layer, items) then s.ignored += 1; continue end
+					local t = { x = x, y = y, layer = layer, id = id, name = d.name,
+						flip = W.flips and W.flips[layer] and W.flips[layer][y * W.w + x] == true or false }
+					if owner and layer == "fg" and d.sign then
+						local text = W.signs and W.signs[y * W.w + x]
+						t.meta = { kind = "sign", text = type(text) == "string" and text or "" }
+					end
+					table.insert(s.tiles, t)
+				end
+			end
+			if yieldCheck and y % 6 == 0 then yieldCheck() end
+		end
+		return s
+	end
+	function Clone.validate(s, mapping, items)
+		if type(items) ~= "table" or type(mapping) ~= "table" then return false, "Data item/pengganti belum valid." end
+		if type(s) ~= "table" or s.schema ~= "humanhub-world-design" or s.version ~= 1
+			or type(s.source) ~= "string" or not s.source:match("^[A-Z0-9]+$") or #s.source > 24
+			or not int(s.width, 1, 200) or not int(s.height, 1, 200) or type(s.tiles) ~= "table"
+			or #s.tiles > s.width * s.height * 2 then return false, "Format desain tidak valid." end
+		local seen, sourceIds = {}, {}
+		for _, t in ipairs(s.tiles) do
+			if type(t) ~= "table" or not int(t.x, 0, s.width - 1) or not int(t.y, 0, s.height - 1)
+				or not int(t.id, 1, 1000000) or not Clone.placeable(t.id, t.layer, items)
+				or natural[t.id] or items[t.id].fossilRock or (t.flip ~= nil and type(t.flip) ~= "boolean") then
+				return false, "Tile desain tidak valid atau berisi item yang dikecualikan."
+			end
+			local key = t.layer .. ":" .. t.y .. ":" .. t.x
+			if seen[key] then return false, "Koordinat desain berulang." end
+			seen[key], sourceIds[t.id] = true, t.layer
+			if t.meta ~= nil then
+				local m, d = t.meta, items[t.id]
+				if s.ownerMetadata ~= true or t.layer ~= "fg" or type(m) ~= "table" then return false, "Metadata tidak valid." end
+				if m.kind == "sign" then
+					if not d.sign or type(m.text) ~= "string" or #m.text > 8000 then return false, "Teks sign tidak valid." end
+				elseif m.kind == "door" then
+					if not d.door or type(m.data) ~= "table" then return false, "Data door tidak valid." end
+					for k, v in pairs(m.data) do
+						if not ({label=true,dest=true,id=true,pass=true,public=true})[k]
+							or (k == "public" and type(v) ~= "boolean") or (k ~= "public" and (type(v) ~= "string" or #v > 2000)) then
+							return false, "Isi door tidak valid."
+						end
+					end
+				elseif m.kind == "gateway" then
+					if not d.gateway or type(m.data) ~= "table" then return false, "Data gateway tidak valid." end
+					for k, v in pairs(m.data) do
+						if type(k) ~= "string" or not k:match("^[sbt]%d+$") or type(v) ~= "string" or #v > 8000 then
+							return false, "Isi gateway tidak valid."
+						end
+					end
+				else return false, "Jenis metadata belum didukung." end
+			end
+		end
+		for key, id in pairs(mapping or {}) do
+			local original = tonumber(key)
+			if not sourceIds[original] or not Clone.placeable(id, sourceIds[original], items) then
+				return false, "Blok pengganti harus dapat dipasang di layer yang sama."
+			end
+		end
+		return true
+	end
+	function Clone.destination(value, source, target)
+		local world, rest = value:match("^([^:]+)(:.*)$")
+		if world and world:upper() == source then return target .. rest end
+		return value:upper() == source and target or value
+	end
+	function Clone.payload(t, targetId, items, source, target)
+		local m, d, old = t.meta, items[targetId], items[t.id]
+		if not m or not d then return nil end
+		if m.kind == "sign" then return d.sign and "EditSign" or nil, m.text end
+		if (m.kind == "gateway" and not d.gateway) or (m.kind == "door" and (not d.door or d.gateway)) then return nil end
+		if m.kind == "door" and (old.passDoor == true) ~= (d.passDoor == true) then return nil end
+		local data = {}
+		for k, v in pairs(m.data) do
+			data[k] = (k == "dest" or k:match("^t%d+$")) and Clone.destination(v, source, target) or v
+		end
+		return "EditDoor", data
+	end
+	function Clone.plan(s, mapping, W, counts, items)
+		local p = { rows = {}, tasks = {}, matched = 0, conflicts = 0, protected = 0, missing = 0,
+			metadataSkipped = 0, total = #s.tiles }
+		local rows = {}
+		for _, t in ipairs(s.tiles) do
+			local id = mapping[tostring(t.id)] or t.id
+			local r = rows[id]
+			if not r then
+				r = { id = id, name = items[id].name, total = 0, placed = 0, needed = 0, have = counts[id] or 0 }
+				rows[id] = r; table.insert(p.rows, r)
+			end
+			r.total += 1
+			local current = at(W, t.layer, t.x, t.y)
+			if W and current == id then r.placed += 1; p.matched += 1
+			else
+				r.needed += 1
+				local obstacle = current ~= 0
+				local protected = obstacle and (Dig.protectedIds[current] or (items[current] and (items[current].lock or items[current].area)))
+				if obstacle then p.conflicts += 1 end
+				if protected then p.protected += 1 end
+				table.insert(p.tasks, { tile = t, id = id, obstacle = obstacle, protected = protected })
+			end
+			if t.meta and not Clone.payload(t, id, items, s.source, "TARGET") then p.metadataSkipped += 1 end
+		end
+		for _, r in ipairs(p.rows) do r.missing = math.max(0, r.needed - r.have); p.missing += r.missing end
+		table.sort(p.rows, function(a, b) return a.name < b.name end)
+		return p
+	end
+	-- CLONE MODEL END
+	local tab = Window:Tab({ Title = "Clone World", Icon = "copy" })
+	Hub.ui.cloneTab = tab
+	local scanSec = tab:Section({ Title = "1. Simpan world sumber", Opened = true })
+	scanSec:Paragraph({ Title = "Desain dan isi door/sign", Desc = "Salin foreground, background, dan arah blok pada koordinat aslinya. Dirt, Cave Background, Rock, Lava, semua pohon, Main Door, Bedrock, dan lock dilewatkan. Isi sign/door/path/gateway disalin jika kamu owner sumber. Isi vend atau Display Box tetap terpisah." })
+	local status = scanSec:Paragraph({ Title = "Status Clone World", Desc = Clone.status })
+	local overview = scanSec:Paragraph({ Title = "Desain tersimpan", Desc = "Belum ada desain. Masuk ke world sumber lalu tekan Scan." })
+	local runToggle, sourceDrop, replacementDrop, detail, report, selectedId, targetInput
+	local sourceLabels, replacementLabels = {}, {}
+	local function say(message)
+		Clone.status = message
+		if not Hub.dead then status:SetDesc(message) end
+	end
+	local function busy()
+		return Farm.running or PNB.running or Factory.running or Factory.starting or Surgery.running
+			or (Hub.ssp and Hub.ssp.running) or (Hub.malady and Hub.malady.running)
+			or (Hub.materials and Hub.materials.running) or Guard.saved
+			or (Hub.vendStock and Hub.vendStock.pending) or (Hub.vendPrice and Hub.vendPrice.pending)
+			or (Hub.vendBuy and Hub.vendBuy.pending) or (Hub.vendCollect and Hub.vendCollect.pending)
+	end
+	local function worldReady()
+		Bind.resolve(true)
+		local W, s = Bind.W, Bind.state()
+		if not W or not Bind.inv or not Bind.context or not s or not s.active or s.dead or worldPickerVisible() then error("Masuk dan tunggu world siap.", 0) end
+		return W, Bind.inv, s, Bind.context and Bind.context.Items or findItemDB()
+	end
+	local function rpc(W, alive, remote, ...)
+		if not alive() then error("Proses dibatalkan atau world berubah.", 0) end
+		if Clone.pending then error("Tunggu request sebelumnya selesai.", 0) end
+		local request = { done = false }
+		local args = table.pack(...)
+		Clone.pending = request
+		task.spawn(function()
+			if alive() then request.result = table.pack(pcall(W.call, remote, table.unpack(args, 1, args.n)))
+			else request.result = { false, "dibatalkan" } end
+			request.done = true
+			if Clone.pending == request then Clone.pending = nil end
+		end)
+		local deadline = os.clock() + 12
+		while not request.done and os.clock() < deadline and alive() do task.wait(0.05) end
+		if not alive() then error("Proses dibatalkan atau world berubah.", 0) end
+		if not request.done then error("Server belum membalas " .. remote .. ". Cek ulang sebelum melanjutkan.", 0) end
+		if not request.result[1] then error("Request " .. remote .. " gagal.", 0) end
+		return table.unpack(request.result, 2, request.result.n)
+	end
+	local function inventory(W, alive)
+		local data = rpc(W, alive, "GetInventory")
+		if type(data) ~= "table" or type(data.slots) ~= "table" then error("Inventory server belum terbaca.", 0) end
+		local counts = {}
+		for _, slot in pairs(data.slots) do
+			if type(slot) ~= "table" or not int(slot[1], 1, 1000000) or not int(slot[2], 1, 200) then error("Inventory server tidak valid.", 0) end
+			counts[slot[1]] = (counts[slot[1]] or 0) + slot[2]
+		end
+		return counts
+	end
+	local function localCounts(inv)
+		local counts = {}
+		for _, slot in pairs(inv and inv.slots or {}) do
+			if type(slot) == "table" and type(slot.id) == "number" and type(slot.n) == "number" then
+				counts[slot.id] = (counts[slot.id] or 0) + slot.n
+			end
+		end
+		return counts
+	end
+	local function save()
+		if type(writefile) ~= "function" then return false, "Executor tidak menyediakan simpan file." end
+		local ok, err = pcall(function()
+			writefile(Clone.filename, HttpService:JSONEncode({ design = Clone.snapshot, mapping = Clone.mapping, target = Clone.target }))
+		end)
+		return ok, ok and Clone.filename or tostring(err)
+	end
+	function Clone.refresh(counts)
+		local s = Clone.snapshot
+		if not s then return end
+		local items = Bind.context and Bind.context.Items or findItemDB()
+		local W = Bind.W
+		local targetWorld = W and W.name == Clone.target and W.name ~= s.source and W or nil
+		local p = Clone.plan(s, Clone.mapping, targetWorld, counts or localCounts(Bind.inv), items)
+		Clone.lastPlan = p
+		overview:SetDesc(string.format("%s | %dx%d | %d layer desain | %d layer dilewatkan | %d isi belum terbaca\n%s",
+			s.source, s.width, s.height, #s.tiles, s.ignored or 0, s.metadataUnavailable or 0, Clone.filename))
+		local lines = { targetWorld and ("World tujuan: " .. targetWorld.name .. " | sudah sesuai " .. p.matched .. "/" .. p.total)
+			or "Perkiraan seluruh desain. Masuk ke world tujuan untuk menghitung tile yang sudah sesuai." }
+		for _, r in ipairs(p.rows) do
+			lines[#lines + 1] = string.format("%s [#%d]: perlu %d | punya %d | kurang %d%s", r.name, r.id, r.needed, r.have, r.missing,
+				r.placed > 0 and (" | terpasang " .. r.placed) or "")
+		end
+		lines[#lines + 1] = string.format("Kurang total %d barang | %d tile berbeda terisi | %d terlindungi | %d isi dilewatkan karena jenis pengganti berbeda",
+			p.missing, p.conflicts, p.protected, p.metadataSkipped)
+		if report then report:SetDesc(table.concat(lines, "\n")) end
+		Clone.syncing = true
+		if sourceDrop then
+			local values, unique = {}, {}
+			sourceLabels = {}
+			for _, t in ipairs(s.tiles) do
+				if not unique[t.id] then
+					unique[t.id] = true
+					local label = items[t.id].name .. " [#" .. t.id .. "]"
+					sourceLabels[label] = t.id; values[#values + 1] = label
+				end
+			end
+			table.sort(values); sourceDrop:Refresh(values)
+			local choice
+			for label, id in pairs(sourceLabels) do if id == selectedId then choice = label end end
+			choice = choice or values[1]
+			if choice then selectedId = sourceLabels[choice]; sourceDrop:Select(choice) end
+		end
+		if replacementDrop and selectedId then
+			local layer = items[selectedId].background and "bg" or "fg"
+			local values = { "Gunakan item asli" }; replacementLabels = {}
+			local choice = values[1]
+			for id, count in pairs(counts or localCounts(Bind.inv)) do
+				if count > 0 and Clone.placeable(id, layer, items) then
+					local label = items[id].name .. " [#" .. id .. "] x" .. count
+					replacementLabels[label] = id; table.insert(values, label)
+					if Clone.mapping[tostring(selectedId)] == id then choice = label end
+				end
+			end
+			replacementDrop:Refresh(values); replacementDrop:Select(choice)
+		end
+		Clone.syncing = false
+		if detail and selectedId then
+			local id = Clone.mapping[tostring(selectedId)] or selectedId
+			local row
+			for _, r in ipairs(p.rows) do if r.id == id then row = r end end
+			detail:SetDesc(string.format("%s → %s\nKebutuhan gabungan %d | inventory %d | kurang %d",
+				items[selectedId].name, items[id].name, row.needed, row.have, row.missing))
+		end
+	end
+	function Clone.scan()
+		if Clone.running or Clone.scanning or busy() then say("Matikan fitur otomatis lain sebelum scan."); return false end
+		Clone.scanning = true; Clone.gen += 1
+		local gen = Clone.gen
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local W, _, _, items = worldReady()
+				local grid, name = W.fg, W.name
+				local function alive() return not Hub.dead and Clone.gen == gen and Clone.scanning and Bind.W == W and W.fg == grid and W.name == name end
+				local function check() task.wait(); if not alive() then error("Scan dibatalkan: world berubah.", 0) end end
+				local owner = W.lock and tonumber(W.lock.owner) == Players.LocalPlayer.UserId
+				local s = Clone.capture(W, items, owner, check)
+				for n, t in ipairs(s.tiles) do
+					local d = items[t.id]
+					if owner and t.layer == "fg" and d.door then
+						say(string.format("Scan %s: membaca door/path (%d/%d)", name, n, #s.tiles))
+						local info = rpc(W, alive, "DoorInfo", t.x, t.y)
+						if type(info) == "table" then
+							local data = {}
+							if d.gateway then
+								local gateway = require(Bind.context.Shared.Gateway)
+								for i = 1, gateway.LINES do data["s" .. i] = (info.story or {})[i] or "" end
+								for i = 1, gateway.BUTTONS do
+									local button = (info.btns or {})[i] or {}
+									data["b" .. i], data["t" .. i] = button.label or "", button.target or ""
+								end
+							else
+								for _, key in ipairs({ "label", "dest", "id" }) do data[key] = type(info[key]) == "string" and info[key] or "" end
+								data.public = info.public == true
+								if d.passDoor and type(info.pass) == "string" then data.pass = info.pass end
+							end
+							t.meta = { kind = d.gateway and "gateway" or "door", data = data }
+						else s.metadataUnavailable += 1 end
+						task.wait(0.15)
+					end
+				end
+				check()
+				local valid, reason = Clone.validate(s, {}, items)
+				if not valid then error(reason, 0) end
+				Clone.snapshot, Clone.mapping, Clone.completedMeta = s, {}, {}
+				local saved, path = save()
+				Clone.refresh(inventory(W, alive))
+				say(string.format("Scan %s selesai: %d layer. %s", name, #s.tiles, saved and ("JSON: " .. path) or ("Belum tersimpan: " .. path)))
+			end)
+			if Clone.gen == gen then Clone.scanning = false; if not ok then say("Scan berhenti: " .. tostring(err)) end end
+		end)
+		return true
+	end
+	function Clone.stop(message)
+		Clone.running, Clone.scanning = false, false; Clone.gen += 1
+		Move.stop()
+		Clone.syncing = true
+		if runToggle and runToggle.Set then pcall(runToggle.Set, runToggle, false, false) end
+		Clone.syncing = false
+		if message then say(message) end
+	end
+	local function allowed(W, x, y)
+		if not worldAuthority(W, Players.LocalPlayer.UserId) then return false end
+		local ok, result = pcall(W.areas.mayBuild, W.lock, x, y)
+		return ok and result == true
+	end
+	local function inReach(x, y)
+		local c = Bind.context
+		return c and type(c.inReach) == "function" and c.inReach(x, y) == true
+	end
+	local function standFor(W, t, distances)
+		local best
+		for y = math.max(0, t.y - 2), math.min(W.h - 2, t.y + 2) do
+			for x = math.max(0, t.x - 2), math.min(W.w - 1, t.x + 2) do
+				local cost = distances and distances[keyOf(x, y)]
+				if cost and Path.standable(x, y) and (x - t.x)^2 + (y - t.y)^2 <= 4
+					and not (x == t.x and y == t.y and t.layer == "fg") then
+					if not best or cost < best.cost then best = { x = x, y = y, cost = cost } end
+				end
+			end
+		end
+		return best
+	end
+	function Clone.start()
+		if Clone.running then return true end
+		if Clone.scanning or busy() or Clone.pending then say("Tunggu proses lain selesai sebelum membangun."); return false end
+		local s = Clone.snapshot
+		if not s or #s.tiles == 0 then say("Scan atau muat desain terlebih dahulu."); return false end
+		if Clone.target == "" then say("Isi nama world tujuan terlebih dahulu."); return false end
+		Clone.running = true; Clone.gen += 1
+		Clone.completedMeta = {}
+		local gen = Clone.gen
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local W, inv, state, items = worldReady()
+				if W.name == s.source then error("World sumber dipertahankan. Masuk ke world tujuan yang berbeda.", 0) end
+				if W.name ~= Clone.target then error("Masuk ke world tujuan " .. Clone.target .. " terlebih dahulu.", 0) end
+				if W.w ~= s.width or W.h ~= s.height then error("Ukuran world tujuan berbeda dari desain.", 0) end
+				if not worldAuthority(W, Players.LocalPlayer.UserId) then error("World tujuan harus milikmu atau kamu admin world.", 0) end
+				local valid, reason = Clone.validate(s, Clone.mapping, items)
+				if not valid then error(reason, 0) end
+				local name, grid = W.name, W.fg
+				local function alive()
+					return not Hub.dead and Clone.running and Clone.gen == gen and Bind.W == W and W.fg == grid
+						and W.name == name and not worldPickerVisible() and not busy()
+				end
+				local counts = inventory(W, alive)
+				local p = Clone.plan(s, Clone.mapping, W, counts, items)
+				Clone.refresh(counts)
+				if p.missing > 0 then error("Kurang " .. p.missing .. " barang. Isi inventory atau pilih pengganti, lalu mulai lagi.", 0) end
+				if p.protected > 0 then error("Ada " .. p.protected .. " tile desain bertabrakan dengan Main Door/Bedrock/lock. Siapkan lokasi tujuan dahulu.", 0) end
+				if p.conflicts > 0 and not Clone.replaceOccupied then error("Ada " .. p.conflicts .. " tile desain yang masih terisi. Aktifkan bersihkan tile desain atau kosongkan dahulu.", 0) end
+				local pending = {}
+				for _, t in ipairs(s.tiles) do
+					local id = Clone.mapping[tostring(t.id)] or t.id
+					if at(W, t.layer, t.x, t.y) ~= id then pending[#pending + 1] = { tile = t, id = id } end
+				end
+				local placed, metaDone = 0, 0
+				Path.clearEdges()
+				while #pending > 0 and alive() do
+					state = Bind.state()
+					if not state or state.dead or not state.grounded then error("Karakter belum siap/berdiri. Lanjutkan setelah siap.", 0) end
+					local distances = Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
+					local best, index, rank
+					for n, taskItem in ipairs(pending) do
+						local t, id = taskItem.tile, taskItem.id
+						if allowed(W, t.x, t.y) then
+							local stand = standFor(W, t, distances)
+							local priority = t.layer == "bg" and 0 or (items[id].solid == true and 2 or 1)
+							if stand and (not best or priority < rank or (priority == rank and stand.cost < best.cost)) then
+								best, index, rank = stand, n, priority
+							end
+						end
+						if n % 200 == 0 then task.wait(); if not alive() then error("Pembangunan dijeda.", 0) end end
+					end
+					if not best then error(#pending .. " tile tersisa belum terjangkau/izin area ditolak. Buka jalur lalu mulai lagi.", 0) end
+					local taskItem = pending[index]
+					local t, id = taskItem.tile, taskItem.id
+					say(string.format("Membangun %s (%s %d,%d) | %d tersisa", items[id].name, t.layer, t.x, t.y, #pending))
+					if not Path.moveTo(best.x, best.y, alive) then error("Jalur menuju tile " .. t.x .. "," .. t.y .. " gagal. Buka jalur dan lanjutkan.", 0) end
+					Move.release()
+					if not alive() or not allowed(W, t.x, t.y) or not inReach(t.x, t.y) then error("Posisi/izin berubah sebelum pemasangan.", 0) end
+					if (counts[id] or 0) < 1 then error(items[id].name .. " habis. Isi ulang lalu lanjutkan.", 0) end
+					-- Native hit always hits foreground first. Never remove unrelated
+					-- foreground while trying to replace a background layer.
+					if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 then error("Foreground menghalangi background; siapkan tile dahulu.", 0) end
+					if at(W, t.layer, t.x, t.y) ~= 0 and at(W, t.layer, t.x, t.y) ~= id then
+						if not Clone.replaceOccupied then error("Tile target terisi barang lain.", 0) end
+						local cleared = Clear.work(W, { x = t.x, y = t.y }, alive, function(world, x, y)
+							if not allowed(world, x, y) then return nil end
+							local current = at(world, t.layer, x, y)
+							return current ~= 0 and current ~= id and not Dig.isProtected(current, x, y) and t.layer or nil
+						end)
+						if not cleared or at(W, t.layer, t.x, t.y) ~= 0 then error("Penghalang tile belum bisa dibersihkan.", 0) end
+					end
+					if not alive() then error("Pembangunan dijeda.", 0) end
+					if at(W, t.layer, t.x, t.y) ~= id then
+						if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 then error("Foreground menghalangi background; siapkan tile dahulu.", 0) end
+						if W.needsWay and W.needsWay(items[id]) and W.wayBlocked(t.x, t.y) then error("Jalur pemasangan terhalang.", 0) end
+						pcall(inv.select, inv, id)
+						local before = counts[id] or 0
+						Bind.setTile(t.layer, t.x, t.y, id, false, t.flip == true)
+						inv:remove(id, 1)
+						task.wait(0.35)
+						counts = inventory(W, alive)
+						if at(W, t.layer, t.x, t.y) ~= id or counts[id] ~= before - 1 then
+							error("Pemasangan belum terkonfirmasi server di " .. t.x .. "," .. t.y .. ". Proses dihentikan untuk cek ulang.", 0)
+						end
+						placed += 1
+					end
+					table.remove(pending, index)
+				end
+				-- Door/sign configured after construction so final routes are available.
+				for _, t in ipairs(s.tiles) do
+					if not alive() then error("Pembangunan dijeda.", 0) end
+					local id = Clone.mapping[tostring(t.id)] or t.id
+					local remote, payload = Clone.payload(t, id, items, s.source, name)
+					local metaKey = name .. ":" .. t.y .. ":" .. t.x .. ":" .. id
+					if remote and not Clone.completedMeta[metaKey] then
+						state = Bind.state()
+						local distances = state and Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
+						local stand = standFor(W, t, distances)
+						if not stand or not Path.moveTo(stand.x, stand.y, alive) or not alive() or not inReach(t.x, t.y)
+							or not allowed(W, t.x, t.y) or at(W, "fg", t.x, t.y) ~= id then
+							error("Isi door/sign belum terpasang di " .. t.x .. "," .. t.y .. ". Buka jalur lalu lanjutkan.", 0)
+						end
+						Move.release(); say("Menyalin isi door/sign " .. t.x .. "," .. t.y)
+						local result = rpc(W, alive, remote, t.x, t.y, payload)
+						if result == false then error("Server menolak perubahan isi door/sign.", 0) end
+						task.wait(0.2)
+						if remote == "EditSign" then
+							if not W.signs or W.signs[t.y * W.w + t.x] ~= payload then error("Teks sign belum terkonfirmasi.", 0) end
+						else
+							local info = rpc(W, alive, "DoorInfo", t.x, t.y)
+							if type(info) ~= "table" then error("Isi door belum terkonfirmasi.", 0) end
+							for k, v in pairs(payload) do
+								local actual = info[k]
+								if k:match("^s%d+$") then actual = (info.story or {})[tonumber(k:sub(2))] or ""
+								elseif k:match("^[bt]%d+$") then
+									local b = (info.btns or {})[tonumber(k:sub(2))] or {}
+									actual = k:sub(1,1) == "b" and (b.label or "") or (b.target or "")
+								end
+								if (actual == nil and type(v) == "string" and v ~= "") or (actual ~= nil and actual ~= v) then error("Isi door berbeda dari desain; periksa batas teks game.", 0) end
+							end
+						end
+						Clone.completedMeta[metaKey] = true; metaDone += 1
+					end
+				end
+				Clone.refresh(counts)
+				if not alive() then error("Pembangunan dijeda.", 0) end
+				Clone.stop(string.format("Clone selesai di %s: %d blok dipasang, %d isi disalin. %d isi dilewatkan karena jenis pengganti berbeda.", name, placed, metaDone, p.metadataSkipped))
+			end)
+			if Clone.gen == gen then Clone.stop(ok and "Clone selesai." or ("Clone dijeda: " .. tostring(err))) end
+		end)
+		return true
+	end
+	scanSec:Button({ Title = "Scan world ini dan simpan JSON", Callback = Clone.scan })
+	scanSec:Input({ Title = "File desain", Value = Clone.filename, Callback = function(value)
+		if Clone.running or Clone.scanning then return end
+		if type(value) == "string" and value:match("%.json$") and not value:find("..", 1, true) and not value:find(":", 1, true) then Clone.filename = value end
+	end })
+	function Clone.load()
+		if Clone.running or Clone.scanning then say("Jeda proses dahulu."); return end
+		local ok, err = pcall(function()
+			local data = HttpService:JSONDecode(readfile(Clone.filename))
+			local items = findItemDB()
+			local valid, reason = Clone.validate(data.design, data.mapping or {}, items)
+			if not valid then error(reason, 0) end
+			Clone.snapshot, Clone.mapping, Clone.completedMeta = data.design, data.mapping or {}, {}
+			if type(data.target) == "string" and #data.target <= 24 and data.target:match("^[A-Z0-9]+$") then
+				Clone.setTarget(data.target)
+			end
+			Clone.refresh(); say("Desain " .. data.design.source .. " dimuat. Isi world tujuan sebelum mulai.")
+		end)
+		if not ok then say("Gagal memuat: " .. tostring(err)) end
+		return ok
+	end
+	scanSec:Button({ Title = "Muat desain dari file", Callback = Clone.load })
+	local materialsSec = tab:Section({ Title = "2. Kebutuhan dan blok pengganti", Opened = true })
+	report = materialsSec:Paragraph({ Title = "Barang cukup / kurang", Desc = "Scan desain dahulu." })
+	sourceDrop = materialsSec:Dropdown({ Title = "Item dalam desain", Values = { "Scan dahulu" }, Value = "Scan dahulu", Callback = function(label)
+		if Clone.syncing or Clone.running or Clone.scanning then return end
+		selectedId = sourceLabels[label]; if selectedId then Clone.refresh() end
+	end })
+	replacementDrop = materialsSec:Dropdown({ Title = "Ganti dengan item di inventory", Values = { "Gunakan item asli" }, Value = "Gunakan item asli", Callback = function(label)
+		if Clone.syncing or Clone.running or Clone.scanning or not selectedId then return end
+		Clone.mapping[tostring(selectedId)] = replacementLabels[label]
+		Clone.completedMeta = {}; save(); Clone.refresh()
+	end })
+	detail = materialsSec:Paragraph({ Title = "Item terpilih", Desc = "Pengganti berlaku ke semua tile item yang dipilih. Kebutuhan beberapa item dengan pengganti sama digabung." })
+	materialsSec:Button({ Title = "Refresh kebutuhan dari server", Callback = function()
+		if Clone.running or Clone.scanning then say("Jeda proses sebelum refresh."); return end
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local W = worldReady(); local grid = W.fg
+				local counts = inventory(W, function() return not Hub.dead and Bind.W == W and W.fg == grid end)
+				Clone.refresh(counts)
+			end)
+			if not ok then say(tostring(err)) end
+		end)
+	end })
+	local buildSec = tab:Section({ Title = "3. Bangun di world tujuan", Opened = true })
+	function Clone.setTarget(value)
+		if Clone.running or Clone.scanning then return end
+		local name = tostring(value):upper():gsub("%s+", "")
+		if name == "" or (#name <= 24 and name:match("^[A-Z0-9]+$")) then
+			Clone.target = name; Clone.completedMeta = {}
+			if targetInput and targetInput.Value ~= name and targetInput.Set then
+				Clone.syncing = true; pcall(targetInput.Set, targetInput, name); Clone.syncing = false
+			end
+			if Clone.snapshot then save(); Clone.refresh() end
+		end
+	end
+	targetInput = buildSec:Input({ Title = "World tujuan", Placeholder = "Nama world lain", Value = "", Callback = function(value)
+		if not Clone.syncing then Clone.setTarget(value) end
+	end })
+	buildSec:Button({ Title = "Masuk world tujuan (belum membangun)", Callback = function()
+		if Clone.running or Clone.scanning or busy() or Clone.pending then say("Jeda proses lain dahulu."); return end
+		if not Clone.snapshot or Clone.target == "" or Clone.target == Clone.snapshot.source then say("Scan desain dan isi world tujuan yang berbeda dahulu."); return end
+		if Bind.W and Bind.W.name == Clone.target then Clone.refresh(); say("Sudah di world tujuan. Periksa kebutuhan lalu aktifkan Mulai / lanjut."); return end
+		if not Bind.context or type(Bind.context.exitWorld) ~= "function" then say("World belum siap untuk keluar."); return end
+		local queue = queue_on_teleport or queueonteleport or queue_on_tp
+		if type(queue) ~= "function" then say("Executor tidak mendukung lanjut hub setelah teleport. Masuk manual lalu muat JSON."); return end
+		local saved, reason = save()
+		if not saved then say("Desain belum tersimpan: " .. tostring(reason)); return end
+		local current = Hub.recovery.read()
+		if current then say("Masih ada pemulihan fitur lain. Matikan fitur tersebut dahulu."); return end
+		if not Hub.recovery.write({ mode = "clone", world = Clone.target, designFile = Clone.filename,
+			attempts = 0, expires = os.time() + 600 }) then say("Gagal menyimpan tujuan."); return end
+		Hub.recovery.arm()
+		if not Hub.recovery.queued then Hub.recovery.write({}); say("Antrean teleport gagal. Masuk manual lalu muat desain."); return end
+		say("Menuju " .. Clone.target .. "; desain akan dimuat dalam keadaan jeda.")
+		Bind.context.exitWorld()
+	end })
+	buildSec:Toggle({ Title = "Bersihkan tile desain yang berbeda", Value = false,
+		Desc = "Hanya membersihkan penghalang tepat di koordinat yang akan dipasang. Lock, Main Door, Bedrock, dan tile di luar desain dipertahankan.",
+		Callback = function(on) if not Clone.running then Clone.replaceOccupied = on == true end end })
+	runToggle = buildSec:Toggle({ Title = "Mulai / lanjut Clone World", Value = false,
+		Desc = "Masuk ke world tujuan dahulu. Semua kebutuhan harus cukup. Jika dijeda, tile yang sudah sesuai tidak dipasang ulang. Jalur berjalan harus tersedia.",
+		Callback = function(on)
+			if Clone.syncing then return end
+			if on then if not Clone.start() then Clone.syncing = true; pcall(runToggle.Set, runToggle, false, false); Clone.syncing = false end
+			else Clone.stop("Clone dijeda manual.") end
+		end })
+	buildSec:Button({ Title = "Hentikan scan / pembangunan", Callback = function() Clone.stop("Clone dihentikan manual.") end })
+	function Clone.resume(saved)
+		if Clone.resuming then return end
+		Clone.resuming = true
+		task.spawn(function()
+			local deadline = os.clock() + 120
+			local ok, err = pcall(function()
+				if type(saved.designFile) ~= "string" or not saved.designFile:match("%.json$")
+					or saved.designFile:find("..",1,true) or saved.designFile:find(":",1,true) then error("File desain pemulihan tidak valid.", 0) end
+				while not Hub.dead and os.clock() < deadline do
+					local current = Hub.recovery.read()
+					if not current or current.mode ~= "clone" or current.world ~= saved.world then return end
+					Bind.resolve(true)
+					local W, state = Bind.W, Bind.state()
+					if W and W.name ~= "" and state and state.active and not state.dead and not worldPickerVisible() then
+						if W.name ~= saved.world then error("World aktif berbeda dari tujuan clone.", 0) end
+						Clone.filename = saved.designFile
+						if not Clone.load() then error("Desain belum bisa dimuat.", 0) end
+						Clone.setTarget(saved.world)
+						local env = getgenv and getgenv() or _G
+						if env.__HumanHubPreloadGuard then pcall(env.__HumanHubPreloadGuard.restore) end
+						Hub.recovery.write({})
+						if tab.Select then pcall(tab.Select, tab) end
+						say("Desain " .. Clone.snapshot.source .. " siap di " .. saved.world .. ". Periksa kebutuhan, lalu aktifkan Mulai / lanjut.")
+						return
+					end
+					task.wait(1)
+				end
+				if not Hub.dead then error("World tujuan belum siap. Muat desain dari file setelah masuk.", 0) end
+			end)
+			Clone.resuming = false
+			if not ok and not Hub.dead then Hub.recovery.write({}); say("Pemulihan clone: " .. tostring(err)) end
+		end)
+	end
+	Hub.onUnload(function() Clone.running, Clone.scanning = false, false; Clone.gen += 1; pcall(Move.release) end)
+end
+--// ===== END CLONE WORLD =====
+
 
 -- ---- Tab Vend ----
 do
@@ -10651,6 +11264,10 @@ end)
 function Hub.recovery.resume()
 	if Hub.recovery.resumeRunning then return end
 	local saved = Hub.recovery.read()
+	if saved and saved.mode == "clone" and Hub.clone then
+		Hub.clone.resume(saved)
+		return
+	end
 	if saved and saved.mode == "materials" and Hub.materials then
 		Hub.materials.resume(saved)
 		return
