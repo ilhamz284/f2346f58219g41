@@ -323,10 +323,33 @@ end)
 test("worker refuses source world and wrong destination without writes",function()
     for _,name in ipairs({"SOURCE","OTHER"})do local e=environment();e.W.name=name;e.c.start();e.drain();assert(e.counts()==0 and not e.c.running)end
 end)
-test("worker refuses non-owned destination and missing stock before clearing",function()
+test("worker refuses non-owned destination and waits for stock before clearing",function()
     local e=environment();e.W.lock.owner=2;e.c.start();e.drain();assert(e.counts()==0)
-    e=environment();e.stock(0);e.W.fg[2][2]=2;e.c.replaceOccupied=true;e.c.start();e.drain()
+    e=environment();e.stock(0);e.W.fg[2][2]=2;e.c.replaceOccupied=true;e.c.start()
+    for _=1,60 do e.step()end
     local places,edits,clears=e.counts();assert(places==0 and clears==0)
+    assert(e.c.running and e.c.status:find("menunggu barang"))
+    e.c.stop("manual");e.drain();assert(not e.c.running)
+end)
+
+test("partial stock builds available tiles and resumes missing tiles after refill",function()
+    for _,manual in ipairs({false,true})do
+        local e=environment();e.c.manualMovement=manual;e.stock(1)
+        table.insert(e.c.snapshot.tiles,{layer="fg",x=3,y=2,id=100})
+        e.c.start();for _=1,100 do e.step()end
+        assert(e.c.running and e.counts()==1 and e.c.status:find("menunggu barang"),e.c.status)
+        e.stock(1);e.drain()
+        assert(e.counts()==2 and e.W.fg[2][2]==100 and e.W.fg[2][3]==100)
+        assert(not e.c.running and e.c.status:find("selesai"),e.c.status)
+    end
+end)
+
+test("missing item type does not prevent building another available type",function()
+    local e=environment();e.c.manualMovement=true
+    table.insert(e.c.snapshot.tiles,1,{layer="fg",x=3,y=2,id=102})
+    e.c.start();for _=1,100 do e.step()end
+    assert(e.c.running and e.counts()==1 and e.W.fg[2][2]==100 and not e.W.fg[2][3])
+    e.c.stop("manual");e.drain()
 end)
 test("worker builds a confirmed tile and resume skips it",function()
     local e=environment();e.c.start();e.drain();assert(e.counts()==1 and e.W.fg[2][2]==100 and not e.c.running)
@@ -356,7 +379,8 @@ test("clearing is opt-in and never removes unrelated foreground for background",
     local e=environment();e.W.fg[2][2]=2;e.c.start();e.drain();local _,_,n=e.counts();assert(n==0)
     e=environment();e.W.fg[2][2]=2;e.c.replaceOccupied=true;e.c.start();e.drain();local p,_,n=e.counts();assert(p==1 and n==1)
     e=environment();e.c.snapshot.tiles[1].id=104;e.c.snapshot.tiles[1].layer="bg";e.W.fg[2][2]=100;e.W.bg[2][2]=14
-    e.stock(10);e.c.replaceOccupied=true;e.c.start();e.drain();local p,_,n=e.counts();assert(p==0 and n==0)
+    e.W.call=function()return {slots={{104,10}}}end
+    e.c.replaceOccupied=true;e.c.start();e.drain();local p,_,n=e.counts();assert(p==0 and n==0)
 end)
 test("empty background can be placed behind a sign without removing foreground",function()
     local e=environment();e.c.manualMovement=true

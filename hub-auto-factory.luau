@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.179",
+	version = "0.4.180",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10827,7 +10827,6 @@ do
 				local p = Clone.plan(s, Clone.mapping, W, counts, items)
 				Clone.refresh(counts)
 				if p.error then error(p.error, 0) end
-				if not Clone.cleanupOnly and p.missing > 0 then error("Kurang " .. p.missing .. " barang. Isi inventory atau pilih pengganti, lalu mulai lagi.", 0) end
 				if not Clone.cleanupOnly and p.protected > 0 then error("Ada " .. p.protected .. " tile desain bertabrakan dengan Main Door/Bedrock/lock. Siapkan lokasi tujuan dahulu.", 0) end
 				if not Clone.cleanupOnly and p.conflicts > 0 and not Clone.replaceOccupied then error("Ada " .. p.conflicts .. " tile desain yang masih terisi. Aktifkan bersihkan tile desain atau kosongkan dahulu.", 0) end
 				local pending = {}
@@ -10836,6 +10835,7 @@ do
 					if not Clone.matches(W, t, id) then pending[#pending + 1] = { tile = t, id = id } end
 				end
 				local placed, metaDone = 0, 0
+				local nextInventoryAt = os.clock() + 3
 				Clone.scaffolds = {}
 				local scaffoldFile = "HumanHub/CloneWorld/scaffolds-" .. name .. ".json"
 				pcall(function()
@@ -10903,11 +10903,19 @@ do
 							task.wait(.2);continue
 						end
 					end
+					-- Keep missing materials pending and discover refills without a restart.
+					if os.clock() >= nextInventoryAt then
+						counts = inventory(W, alive)
+						nextInventoryAt = os.clock() + 3
+						Clone.refresh(counts)
+					end
 					local distances = Clone.manualMovement and {[keyOf(math.floor(state.x),math.floor(state.y-.0001))]=0}
 						or Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
 					local best, index, rank
+					local waitingStock = 0
 					for n, taskItem in ipairs(pending) do
 						local t, id = taskItem.tile, taskItem.id
+						if (counts[id] or 0) < 1 then waitingStock += 1; continue end
 						-- Background replacement would hit foreground first. Keep
 						-- that task pending while continuing other reachable tiles.
 						if t.layer=="bg" and at(W,"fg",t.x,t.y)~=0 and at(W,"bg",t.x,t.y)~=0
@@ -10925,6 +10933,10 @@ do
 						if n % 200 == 0 then task.wait(); if not alive() then error("Pembangunan dijeda.", 0) end end
 					end
 					if not best then
+						if waitingStock > 0 then
+							say("Stok kurang dilewati: "..waitingStock.." tile menunggu barang. Dekati tile lain; isi ulang akan terdeteksi otomatis | sisa "..#pending)
+							task.wait(.2);continue
+						end
 						if Clone.manualMovement then say("Gerak manual: arahkan karakter ke bagian desain yang belum terpasang | sisa "..#pending);task.wait(.2);continue end
 						local nodes=0;for _ in pairs(distances or {})do nodes+=1 end
 						Clone.noRoute={nodes=nodes,x=state.x,y=state.y,range=Bind.context.invUI.buildRange(),permission=Clone.lastPermissionError}
@@ -10940,7 +10952,7 @@ do
 					end
 					if Clone.manualMovement and (not inReach(t.x,t.y) or not Bind.state().grounded) then task.wait(.1);continue end
 					if not alive() or not allowed(W, t.x, t.y) or not inReach(t.x, t.y) then error("Posisi/izin berubah sebelum pemasangan.", 0) end
-					if (counts[id] or 0) < 1 then error(items[id].name .. " habis. Isi ulang lalu lanjutkan.", 0) end
+					if (counts[id] or 0) < 1 then continue end
 					-- Native hit always hits foreground first. Never remove unrelated
 					-- foreground while trying to replace a background layer.
 					if t.layer == "bg" and at(W, "fg", t.x, t.y) ~= 0 and at(W,"bg",t.x,t.y)~=0
@@ -10976,6 +10988,7 @@ do
 							if (counts[id] or 0)==before-1 then break end
 							task.wait(.2);counts=inventory(W,alive)
 						end
+						nextInventoryAt = os.clock() + 3
 						-- The origin client does not always receive its own tile echo.
 						-- Apply the native visual update only after the server consumed
 						-- exactly one item, without sending a second placement packet.
