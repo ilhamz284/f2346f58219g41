@@ -194,7 +194,7 @@ local function environment()
     local function widget(opts)
         local w={Value=opts.Value,Desc=opts.Desc,opts=opts}
         function w:SetDesc(s)self.Desc=s end
-        function w:Refresh()end
+        function w:Refresh()self.refreshes=(self.refreshes or 0)+1 end
         function w:Select(value)self.Value=value;if opts.Callback then opts.Callback(value)end end
         function w:Set(value)self.Value=value;if opts.Callback then opts.Callback(value)end end
         widgets[opts.Title]=w;return w
@@ -349,6 +349,31 @@ test("missing item type does not prevent building another available type",functi
     table.insert(e.c.snapshot.tiles,1,{layer="fg",x=3,y=2,id=102})
     e.c.start();for _=1,100 do e.step()end
     assert(e.c.running and e.counts()==1 and e.W.fg[2][2]==100 and not e.W.fg[2][3])
+    e.c.stop("manual");e.drain()
+end)
+
+test("idle stock polling never rebuilds dropdowns or recreates metadata payloads",function()
+    local e=environment();e.c.manualMovement=true;e.stock(0)
+    local payload=e.c.payload;local payloadCalls=0
+    e.c.payload=function(...)payloadCalls+=1;return payload(...)end
+    e.c.start();for _=1,20 do e.step()end
+    local drop=e.widgets["Item dalam desain"];local refreshes=drop.refreshes;local calls=payloadCalls
+    for _=1,120 do e.step()end
+    assert(e.c.running and drop.refreshes==refreshes and payloadCalls==calls)
+    e.stock(1);e.drain();assert(e.counts()==1 and not e.c.running)
+end)
+
+test("large skipped task lists yield before completing a scan",function()
+    local e=environment();e.c.manualMovement=true;e.stock(0)
+    e.c.snapshot.tiles={}
+    for y=0,5 do for x=0,7 do
+        table.insert(e.c.snapshot.tiles,{layer="fg",x=x,y=y,id=100})
+        table.insert(e.c.snapshot.tiles,{layer="bg",x=x,y=y,id=104})
+    end end
+    local batchYields=0;local wait=e.env.task.wait
+    e.env.task.wait=function(t)if t==nil then batchYields+=1 end;return wait(t)end
+    e.c.start();for _=1,25 do e.step()end
+    assert(e.c.running and e.counts()==0 and batchYields>0)
     e.c.stop("manual");e.drain()
 end)
 test("worker builds a confirmed tile and resume skips it",function()

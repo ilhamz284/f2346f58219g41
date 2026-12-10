@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.180",
+	version = "0.4.181",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -10829,10 +10829,14 @@ do
 				if p.error then error(p.error, 0) end
 				if not Clone.cleanupOnly and p.protected > 0 then error("Ada " .. p.protected .. " tile desain bertabrakan dengan Main Door/Bedrock/lock. Siapkan lokasi tujuan dahulu.", 0) end
 				if not Clone.cleanupOnly and p.conflicts > 0 and not Clone.replaceOccupied then error("Ada " .. p.conflicts .. " tile desain yang masih terisi. Aktifkan bersihkan tile desain atau kosongkan dahulu.", 0) end
-				local pending = {}
+				local pending, metadata = {}, {}
 				for _, t in ipairs(Clone.cleanupOnly and {} or p.layout.tiles) do
 					local id = Clone.mapping[tostring(t.id)] or t.id
 					if not Clone.matches(W, t, id) then pending[#pending + 1] = { tile = t, id = id } end
+					local remote, payload = Clone.payload(t, id, items, s.source, name)
+					if remote then
+						metadata[#metadata + 1] = {tile=t,id=id,remote=remote,payload=payload,key=name..":"..t.y..":"..t.x..":"..id}
+					end
 				end
 				local placed, metaDone = 0, 0
 				local nextInventoryAt = os.clock() + 3
@@ -10882,24 +10886,21 @@ do
 						error("Karakter belum siap/berdiri. Lanjutkan setelah siap.", 0)
 					end
 					if Clone.manualMovement then
-						local remaining,applied=0,false
-						for _,t in ipairs(p.layout.tiles) do
-							local id=Clone.mapping[tostring(t.id)] or t.id
-							local remote,payload=Clone.payload(t,id,items,s.source,name)
-							local key=name..":"..t.y..":"..t.x..":"..id
-							if remote and not Clone.completedMeta[key] then
-								remaining+=1
-								if Clone.matches(W,t,id) and inReach(t.x,t.y) and allowed(W,t.x,t.y)
-									and (not W.wayBlocked or not W.wayBlocked(t.x,t.y)) then
-									say("Menyalin isi "..items[id].name.." "..t.x..","..t.y)
-									applyMetadata(t,id,remote,payload,key);applied=true;break
-								end
+						local applied=false
+						for n,m in ipairs(metadata) do
+							if n%64==0 then task.wait();if not alive() then error("Penyalinan isi dijeda.",0) end end
+							local t,id=m.tile,m.id
+							if Clone.matches(W,t,id) and inReach(t.x,t.y) and allowed(W,t.x,t.y)
+								and (not W.wayBlocked or not W.wayBlocked(t.x,t.y)) then
+								say("Menyalin isi "..items[id].name.." "..t.x..","..t.y)
+								applyMetadata(t,id,m.remote,m.payload,m.key)
+								table.remove(metadata,n);applied=true;break
 							end
 						end
 						if applied then continue end
 						if #pending==0 then
-							if remaining==0 then break end
-							say("Blok selesai. Dekati door/path/sign untuk menyalin isi | sisa "..remaining)
+							if #metadata==0 then break end
+							say("Blok selesai. Dekati door/path/sign untuk menyalin isi | sisa "..#metadata)
 							task.wait(.2);continue
 						end
 					end
@@ -10907,13 +10908,15 @@ do
 					if os.clock() >= nextInventoryAt then
 						counts = inventory(W, alive)
 						nextInventoryAt = os.clock() + 3
-						Clone.refresh(counts)
+						-- Inventory polling must not rebuild dropdowns or rescan the layout.
 					end
 					local distances = Clone.manualMovement and {[keyOf(math.floor(state.x),math.floor(state.y-.0001))]=0}
 						or Path.explore(math.floor(state.x), math.floor(state.y - 0.0001), 6000)
 					local best, index, rank
 					local waitingStock = 0
 					for n, taskItem in ipairs(pending) do
+						-- Yield before any continue, including missing/out-of-range tiles.
+						if n%64==0 then task.wait();if not alive() then error("Pembangunan dijeda.",0) end end
 						local t, id = taskItem.tile, taskItem.id
 						if (counts[id] or 0) < 1 then waitingStock += 1; continue end
 						-- Background replacement would hit foreground first. Keep
@@ -10930,7 +10933,6 @@ do
 								best, index, rank = stand, n, priority
 							end
 						end
-						if n % 200 == 0 then task.wait(); if not alive() then error("Pembangunan dijeda.", 0) end end
 					end
 					if not best then
 						if waitingStock > 0 then
