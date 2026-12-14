@@ -31,7 +31,7 @@
 
 --// ===== 0. STATE HUB & BERSIH-BERSIH =====
 local Hub = {
-	version = "0.4.181",
+	version = "0.4.182",
 	conns = {},
 	unload = {},
 	ui = {},
@@ -314,7 +314,11 @@ do
 	local player = Players.LocalPlayer
 	local http = game:GetService("HttpService")
 	local file = player and ("HumanHub_FactoryResume_" .. player.UserId .. ".json")
-	local recovery = { queued = false, lobby = game.PlaceId == lobbyPlace }
+	-- The game can also run a world in the former lobby place. Its native
+	-- GameGui is stronger evidence than the historical Place ID.
+	local playerGui = player and player:FindFirstChild("PlayerGui")
+	local worldGui = playerGui and playerGui:FindFirstChild("GameGui")
+	local recovery = { queued = false, lobby = game.PlaceId == lobbyPlace and worldGui == nil }
 	Hub.recovery = recovery
 	local phases = { harvest = true, pnb = true, plant = true, store = true, collect = true, grow = true }
 	-- PreloadAsync dapat menunggu render selamanya ketika kamera baru masih
